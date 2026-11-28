@@ -39,7 +39,8 @@ use windows::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextLengthW,
-                IsWindow, IsWindowVisible, MSG, SW_SHOWNORMAL, SetForegroundWindow, WM_HOTKEY,
+                GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG,
+                SW_SHOWNORMAL, SetForegroundWindow, WM_HOTKEY,
             },
         },
     },
@@ -870,6 +871,7 @@ impl Desktop {
         self.show(&format!("Opening {name}"), None);
         let before = unsafe { GetForegroundWindow() };
         let existing = visible_windows();
+        let open = app_window(&existing, &name);
         let result = unsafe {
             ShellExecuteW(
                 None,
@@ -887,8 +889,11 @@ impl Desktop {
             );
         }
         // Either the app's window comes to the front, or a new one appears behind another window
-        // when Windows refuses to hand over the foreground.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // when Windows refuses to hand over the foreground. An app that allows one instance
+        // (OpenCode, Spotify) only asks its open window to come forward, which Windows usually
+        // refuses, so after a moment that window is taken instead.
+        let started = Instant::now();
+        let mut already_open = false;
         let opened = loop {
             let front = unsafe { GetForegroundWindow() };
             if front != before && titled(front) {
@@ -900,7 +905,13 @@ impl Desktop {
             {
                 break Some(new);
             }
-            if Instant::now() >= deadline {
+            if started.elapsed() >= Duration::from_millis(2500)
+                && let Some(open) = open
+            {
+                already_open = true;
+                break Some(open);
+            }
+            if started.elapsed() >= Duration::from_secs(10) {
                 break None;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -924,8 +935,13 @@ impl Desktop {
         } else {
             ""
         };
+        let verb = if already_open {
+            "was already open, brought forward"
+        } else {
+            "opened"
+        };
         Ok(format!(
-            "opened {}\n{}{note}",
+            "{verb} {}\n{}{note}",
             header(&window),
             lines.join("\n")
         ))
@@ -1924,6 +1940,27 @@ fn visible_windows() -> Vec<isize> {
     list
 }
 
+/// An open window of the app called `name`: its program is named after the app ("OpenCode"
+/// runs OpenCode.exe), or its title is the app name or ends with " - <name>". Plain window calls,
+/// so a hung window can't stall the launch.
+fn app_window(windows: &[isize], name: &str) -> Option<isize> {
+    let name = name.to_lowercase();
+    let program = format!("{}.exe", name.replace(' ', ""));
+    windows.iter().copied().find(|&window| {
+        let window = HWND(window as *mut _);
+        let mut text = [0u16; 512];
+        let length = unsafe { GetWindowTextW(window, &mut text) };
+        let title = String::from_utf16_lossy(&text[..length.max(0) as usize]).to_lowercase();
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        program_name(pid).to_lowercase() == program
+            || title == name
+            || [" - ", " — "]
+                .iter()
+                .any(|dash| title.ends_with(&format!("{dash}{name}")))
+    })
+}
+
 fn titled(window: HWND) -> bool {
     !window.is_invalid()
         && unsafe { IsWindowVisible(window) }.as_bool()
@@ -1998,9 +2035,14 @@ fn hwnd(element: &UIElement) -> isize {
 }
 
 fn process(element: &UIElement) -> String {
-    let Ok(pid) = element.get_process_id() else {
-        return String::new();
-    };
+    element
+        .get_process_id()
+        .map(program_name)
+        .unwrap_or_default()
+}
+
+/// The file name of a process's program, such as Notepad.exe.
+fn program_name(pid: u32) -> String {
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
         return String::new();
     };
