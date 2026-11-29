@@ -1,6 +1,6 @@
 # Cryzo Free model gateway
 
-Separate from the paused website. OpenCode's desktop UI is preserved; its Rust agent, files, terminal and tool approvals remain local. This Convex service handles Google authentication, quotas and NVIDIA streaming.
+Separate from the paused website. OpenCode's desktop UI is preserved; its Rust agent, files, terminal and tool approvals remain local. This Convex service handles Google authentication, quotas and streaming from OpenRouter.
 
 ## Development and deployment
 
@@ -15,9 +15,10 @@ Set these on the Convex deployment with `bunx convex env set NAME value`:
 | `SITE_URL` | The deployment's `https://<name>.convex.site` origin |
 | `BETTER_AUTH_SECRET` | Random 32 bytes |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud web OAuth client with redirect URI `${SITE_URL}/api/auth/callback/google` |
-| `NVIDIA_API_KEY` | Owner key from build.nvidia.com |
+| `OPENROUTER_API_KEY` | Owner key from openrouter.ai/settings/keys, set with `.\set-secrets.ps1` (hidden prompt). Give the key a monthly credit limit in OpenRouter: that is the hard cap on spending. |
+| `FREE_DAILY_CALLS`, `FREE_MAX_CONCURRENT`, `FREE_REQUESTS_PER_MINUTE` | Optional limits; defaults 100 per user per UTC day, 20 generations at once, 300 requests a minute |
 
-Build the desktop with `CRYZO_GATEWAY_URL` set to the same `SITE_URL`. No Google client secret or NVIDIA key belongs in the desktop bundle.
+Build the desktop with `CRYZO_GATEWAY_URL` set to the same `SITE_URL`. No Google client secret or OpenRouter key belongs in the desktop bundle.
 
 The development deployment is `moonlit-mosquito-262` in the `cryzo-desktop-models` project. Production is `benevolent-rhinoceros-399`; use `--prod` with Convex CLI and build production desktop updates with `CRYZO_GATEWAY_URL=https://benevolent-rhinoceros-399.convex.site`. Keep Google sign-in (`cryzo-sign-in`) separate from the YouTube Marketing OAuth project (`cryzo-desktop`).
 
@@ -25,11 +26,11 @@ The development deployment is `moonlit-mosquito-262` in the `cryzo-desktop-model
 
 - Better Auth owns accounts, sessions and RFC 8628 device authorization. The user signs in with Google in their browser, confirms the desktop's code, then approves or denies. Device requests expire after ten minutes; polling has a five-second minimum. Desktop tokens stay in the OS credential store.
 - The local auth component extends the pinned package's unmodified `baseSchema.ts` with the device plugin table and indexes.
-- Only six curated models that appear in NVIDIA's current catalog are offered. Full GLM 5.3 is distinct from GLM 5.3 Flash. No paid fallback or upstream subsidized offers are inherited.
-- Each admitted model step consumes one of 100 UTC daily calls, including failed upstream attempts. Duplicate step IDs cannot invoke NVIDIA again. Defaults: one active generation per user, two across the account, 20 requests per minute. The gateway's 270-second NVIDIA timeout is shorter than its 330-second quota lease. A model that sends no response within 60 seconds is reported as temporarily unavailable and releases the user's slot; `bunx convex run diagnose:models` reports each curated model's current status and latency.
-- Atomic Convex mutations enforce limits. Quota mutations are internal: only the gateway's HTTP actions can call them, after resolving the Better Auth bearer session. NVIDIA Retry-After blocks the shared pool temporarily.
-- Prompts, tool arguments, credentials and provider bodies are not logged. Model messages and tool schemas are sent to NVIDIA; tools execute locally under native approvals.
-- NVIDIA API trial terms restrict production use; production entitlement/capacity remains a rollout dependency. This code makes no purchases and does not enable a public desktop release.
+- Eight models are offered, each wired to its own OpenRouter ID (never `openrouter/free`): GLM-5.3 Flash (the default), DeepSeek V4.1 Flash, MiMo-V2.6-Flash, Hy4 Flash, Beam, Nemotron 3.5 Lightning, Nemotron 3.5 Super VL and Flint. The list mirrors OpenCode's free tier where OpenRouter carries the model. The Nemotrons try OpenRouter's `:free` variant first and fall back to the paid one, since `:free` allows only 1,000 requests a day across the whole account; Flint exists only as `:free`. Clients can't choose providers, other models or plugins.
+- Each admitted model step consumes one of the user's daily calls (`FREE_DAILY_CALLS`, default 100, UTC), including failed upstream attempts. Duplicate step IDs cannot invoke the model again. One generation per user at a time; defaults across the account are 20 at once and 300 requests a minute. The gateway's 270-second upstream timeout is shorter than its 330-second quota lease. A model that sends no response within 60 seconds is reported as temporarily unavailable and releases the user's slot; `bunx convex run diagnose:models` reports each model's status, the OpenRouter model that answered and the latency.
+- Atomic Convex mutations enforce limits. Quota mutations are internal: only the gateway's HTTP actions can call them, after resolving the Better Auth bearer session. An upstream Retry-After blocks the shared pool temporarily.
+- Prompts, tool arguments, credentials and provider bodies are not logged. Model messages and tool schemas are sent to OpenRouter and the model's provider; tools execute locally under native approvals.
+- Paid calls are billed to the owner's OpenRouter credit. Free `:free` endpoints (the Nemotron first attempts and Flint) may log prompts or use them to improve the model; the paid models follow their providers' terms on OpenRouter.
 
 ## Web search
 
@@ -67,4 +68,4 @@ Credentials being present does not establish platform approval or a connected ac
 
 ## Verification
 
-Run `bun test`, `bunx tsc --noEmit`, and `bunx convex dev --once`. Before public access verify Google approval/denial, expired tokens, device-code polling, current model availability, cancellation, quotas and upstream errors. `/health` reports configuration presence, not verified Google or NVIDIA access.
+Run `bun test`, `bunx tsc --noEmit`, and `bunx convex dev --once`. Before public access verify Google approval/denial, expired tokens, device-code polling, current model availability, cancellation, quotas and upstream errors. `/health` reports configuration presence, not verified Google or OpenRouter access.

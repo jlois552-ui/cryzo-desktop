@@ -13,17 +13,18 @@ function Read-Secret([string]$Prompt) {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
 }
 
-$nvidia = Read-Secret 'NVIDIA API key (nvapi-..., hidden)'
-if ($nvidia) {
-    # A one-token request: the public model list does not verify a key, inference does.
-    $body = '{"model":"nvidia/nemotron-3.5-lightning-30b-a3b","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
+$openrouter = Read-Secret 'OpenRouter API key (sk-or-..., hidden)'
+if ($openrouter) {
+    # A one-token request with Cryzo Free's default model checks the key and the account's credit.
+    $body = '{"model":"z-ai/glm-5.3-flash","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
     $status = try {
-        (Invoke-WebRequest 'https://integrate.api.nvidia.com/v1/chat/completions' -Method Post -UseBasicParsing `
-            -Headers @{ Authorization = "Bearer $nvidia" } -ContentType 'application/json' -Body $body).StatusCode
+        (Invoke-WebRequest 'https://openrouter.ai/api/v1/chat/completions' -Method Post -UseBasicParsing `
+            -Headers @{ Authorization = "Bearer $openrouter" } -ContentType 'application/json' -Body $body).StatusCode
     } catch { [int]$_.Exception.Response.StatusCode }
-    if ($status -in 401, 403) { throw "NVIDIA rejected this key (HTTP $status). Create a new key at build.nvidia.com and run again." }
-    Write-Host "NVIDIA accepted the key (HTTP $status)."
-    bunx convex env set @target NVIDIA_API_KEY $nvidia
+    if ($status -in 401, 403) { throw "OpenRouter rejected this key (HTTP $status). Create a new key at openrouter.ai/settings/keys and run again." }
+    if ($status -eq 402) { throw "OpenRouter accepted the key, but the account has no credit (HTTP 402). Add credit at openrouter.ai/settings/credits and run again." }
+    Write-Host "OpenRouter accepted the key (HTTP $status)."
+    bunx convex env set @target OPENROUTER_API_KEY $openrouter
 }
 
 $clientId = (Read-Host 'Google OAuth client ID (ends in .apps.googleusercontent.com)').Trim()
