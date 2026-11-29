@@ -1,4 +1,5 @@
-//! First-party device login. NVIDIA's owner key never enters the desktop process.
+//! First-party device login. Cryzo's OpenRouter key stays on the gateway and never enters the
+//! desktop process.
 use crate::{
     catalog::{Catalog, Provider},
     credentials::Credentials,
@@ -16,15 +17,17 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 
-/// Listed in picker order; the renderer defaults to the first. Nemotron 3 Ultra answered
-/// reliably on NVIDIA's free queue when DeepSeek and GLM were stalling.
+/// OpenRouter IDs in picker order; the renderer defaults to the first, GLM-5.3 Flash. The gateway
+/// (`services/model-gateway/convex/lib/models.ts`) keeps the same list and decides routing.
 pub const MODELS: &[&str] = &[
-    "nvidia/nemotron-3-ultra-550b-a55b",
-    "deepseek-ai/deepseek-v4.1-flash",
     "z-ai/glm-5.3-flash",
-    "minimaxai/minimax-m3.1-flash",
-    "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "deepseek/deepseek-v4.1-flash",
+    "xiaomi/mimo-v2.6-flash",
+    "tencent/hy4-flash",
+    "reflection/beam-1.0-501b-a23b",
+    "nvidia/nemotron-3.5-lightning",
+    "nvidia/nemotron-3.5-super-vl",
+    "recursive/flint-v1.0:free",
 ];
 
 pub struct Attempt {
@@ -74,14 +77,14 @@ pub fn signed_in(engine: &Engine) -> Result<bool> {
 }
 
 pub fn configure(catalog: &mut Catalog) {
-    let Some(nvidia) = catalog.providers.iter().find(|p| p.id == "nvidia") else {
+    let Some(openrouter) = catalog.providers.iter().find(|p| p.id == "openrouter") else {
         return;
     };
-    // Each curated model is its own family, so the picker shows all of them rather than only
-    // the newest Nemotron.
+    // Each model is its own family, so the picker shows all of them rather than only the newest
+    // Nemotron. A model the catalog doesn't know yet appears once the live catalog refreshes.
     let models = MODELS
         .iter()
-        .filter_map(|id| nvidia.models.iter().find(|m| m.id == *id))
+        .filter_map(|id| openrouter.models.iter().find(|m| m.id == *id))
         .cloned()
         .map(|mut model| {
             model.details["family"] = json!(model.id);

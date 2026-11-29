@@ -180,7 +180,8 @@ fn nvidia_variants_modalities_and_unknown_cost_remain_truthful() {
     unknown.details.as_object_mut().unwrap().remove("cost");
     assert_eq!(model_info("nvidia", &unknown, true)["cost"], json!([]));
     let free = catalog.providers.iter().find(|p| p.id == "cryzo").unwrap();
-    assert_eq!(free.models.len(), 6);
+    assert_eq!(free.models[0].id, "z-ai/glm-5.3-flash");
+    assert!(free.models.len() >= 7);
     assert!(
         catalog
             .chat_endpoint("cryzo", cryzo_engine::free_tier::MODELS[0])
