@@ -80,6 +80,12 @@ pub trait Backend {
     /// Opens an app, file or URL the way the platform's launcher does.
     fn launch(&mut self, app: &str) -> Result<()>;
     fn screenshot(&mut self, window: &Window<Self::Node>) -> Result<Vec<u8>>;
+    /// The whole screen as a JPEG, where the system allows it.
+    fn screen(&mut self) -> Result<Vec<u8>> {
+        bail!(
+            "Whole-screen screenshots aren't available on this system yet. Capture one window instead."
+        )
+    }
     /// Lines of text ending with `@x,y`, their centre on screen, for click_at.
     fn ocr(&mut self, window: &Window<Self::Node>) -> Result<Vec<String>>;
     /// The app under a screen point, for approvals.
@@ -251,6 +257,19 @@ impl<B: Backend> Desktop<B> {
                 number("y")? as i32,
                 text("button").unwrap_or("left"),
             ),
+            "screenshot" if text("window") == Some(crate::SCREEN) => {
+                for window in self.backend.windows()? {
+                    if let Some(entry) = self.blocked_entry(&window.title, &window.app) {
+                        bail!(
+                            "{entry} is on screen and on the blocked apps list, so the whole screen can't be captured. Capture one window instead."
+                        );
+                    }
+                }
+                return Ok(Output::Image {
+                    header: "screen".into(),
+                    jpeg: self.backend.screen()?,
+                });
+            }
             "screenshot" => {
                 let window = self.window(text("window"))?;
                 self.blocked(&window)?;

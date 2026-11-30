@@ -931,10 +931,10 @@ function renderable(content: Content, showReasoning: boolean, detail?: TimelineD
   return true
 }
 
-// Tools the user answers or acts on in the transcript get their own row instead of folding into
-// "Used N tools": a question, and Cryzo's Publish card.
+// Tools the user answers, acts on or asked to see get their own row instead of folding into
+// "Used N tools": a question, Cryzo's Publish card, and a screenshot the user asked for.
 function ownRow(content: Extract<Content, { type: "tool" }>) {
-  return content.name === "question" || content.name === "publish"
+  return content.name === "question" || content.name === "publish" || content.name === "desktop_screenshot"
 }
 
 /**

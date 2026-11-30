@@ -629,7 +629,9 @@ impl Engine {
                 // page_screenshot returns its content parts, text and image, as they are.
                 let content = match output {
                     Value::String(text) => json!([{"type":"text","text":text}]),
-                    Value::Object(mut output) if name == "page_screenshot" => {
+                    Value::Object(mut output)
+                        if name == "page_screenshot" || name == "desktop_screenshot" =>
+                    {
                         output.remove("parts").unwrap_or_else(|| json!([]))
                     }
                     output => json!([{"type":"text","text":output.to_string()}]),
@@ -859,10 +861,6 @@ impl Engine {
         let Operation::Desktop { command, args } = operation else {
             anyhow::bail!("not a desktop tool");
         };
-        ensure!(
-            command != "screenshot",
-            "screenshots are not available to Cryzo agents; use snapshot or ocr"
-        );
         // The Settings switch stops desktop control at once, even mid-run, and other changes such
         // as blocked apps apply to the next action.
         let settings = cryzo_desktop_control::Settings::load()?;
@@ -893,9 +891,12 @@ impl Engine {
         let (command, args) = (command.clone(), args.clone());
         match tokio::task::spawn_blocking(move || thread.call(&command, args)).await?? {
             cryzo_desktop_control::Output::Text(text) => Ok(Value::String(text)),
-            cryzo_desktop_control::Output::Image { .. } => {
-                anyhow::bail!("screenshots are not available to Cryzo agents")
-            }
+            // A screenshot the user asked for: the chat shows it to them, on this computer and
+            // on their phone, and models that see images get it too.
+            cryzo_desktop_control::Output::Image { header, jpeg } => Ok(json!({"parts":[
+                {"type":"text","text":format!("Screenshot of the {header}, shown to the user in the chat.")},
+                {"type":"file","uri":format!("data:image/jpeg;base64,{}",base64::Engine::encode(&base64::engine::general_purpose::STANDARD, jpeg)),"mime":"image/jpeg","name":"screenshot.jpg"},
+            ]})),
         }
     }
 
@@ -1505,13 +1506,16 @@ fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>)
                 .into_iter()
                 .flatten()
                 .filter_map(|tool| Some((tool["name"].as_str()?, tool)))
-                .filter(|(name, _)| *name != "screenshot" && !(plan && cryzo_desktop_control::acts(name)))
-                .map(|(name, tool)| json!({"type":"function","function":{"name":format!("desktop_{name}"),"description":tool["description"],"parameters":tool["inputSchema"]}})),
+                .filter(|(name, _)| !(plan && cryzo_desktop_control::acts(name)))
+                .map(|(name, tool)| json!({"type":"function","function":{"name":format!("desktop_{name}"),"description":if name == "screenshot" {json!(SCREENSHOT)} else {tool["description"].clone()},"parameters":tool["inputSchema"]}})),
         );
     }
     tools.extend(mcp);
     json!(tools)
 }
+
+/// Screenshots are for the user to see, never a way for the agent to read the screen.
+const SCREENSHOT: &str = "Only when the user asks to see their screen or a window: takes a screenshot and shows it to them in the chat, here and on their phone. Use window \"screen\" for the whole screen. Never take one to read or check the screen yourself; use snapshot and ocr for that.";
 
 pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()

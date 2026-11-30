@@ -15,7 +15,9 @@ use windows::{
             ReleaseDC, SRCCOPY, SelectObject,
         },
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
-        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
+        UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXSCREEN, SM_CYSCREEN,
+        },
     },
 };
 
@@ -61,6 +63,32 @@ pub fn capture(hwnd: isize) -> Result<Capture> {
     Ok(Capture {
         left: rect.left,
         top: rect.top,
+        width,
+        height,
+        bgra,
+    })
+}
+
+/// The whole primary screen, as the user sees it.
+pub fn capture_screen() -> Result<Capture> {
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if width <= 0 || height <= 0 {
+        bail!("Windows reported no screen to capture");
+    }
+    let rect = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    let mut bgra = grab(HWND::default(), rect, true)?;
+    bgra.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|pixel| pixel[3] = 255);
+    Ok(Capture {
+        left: 0,
+        top: 0,
         width,
         height,
         bgra,

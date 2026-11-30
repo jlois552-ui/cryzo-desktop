@@ -30,6 +30,16 @@ export function currentToolOutput(tool: SessionMessageAssistantTool) {
   return text || undefined
 }
 
+/** Images a finished tool returned, such as a screenshot the user asked for, as data or web URLs. */
+export function currentToolImages(tool: SessionMessageAssistantTool) {
+  if (tool.state.status !== "completed" || !tool.state.content) return undefined
+  const images = tool.state.content.flatMap((item) =>
+    item.type === "file" && item.mime.startsWith("image/") ? [item.uri] : [],
+  )
+
+  return images.length ? images : undefined
+}
+
 export function currentToolError(tool: SessionMessageAssistantTool) {
   if (tool.state.status !== "error") return undefined
 

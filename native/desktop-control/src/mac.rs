@@ -534,6 +534,23 @@ impl Backend for Mac {
         Ok(())
     }
 
+    fn screen(&mut self) -> Result<Vec<u8>> {
+        let path = std::env::temp_dir().join(format!("cryzo-screen-{}.jpg", std::process::id()));
+        let status = Command::new("screencapture")
+            .args(["-x", "-m", "-t", "jpg"])
+            .arg(&path)
+            .status()
+            .context("could not run screencapture")?;
+        let shot = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        if !status.success() {
+            bail!(
+                "macOS refused the screenshot. Allow Cryzo in System Settings > Privacy & Security > Screen Recording."
+            );
+        }
+        Ok(shot?)
+    }
+
     fn screenshot(&mut self, window: &Window<Element>) -> Result<Vec<u8>> {
         let path = std::env::temp_dir().join(format!("cryzo-shot-{}.jpg", window.key));
         let number = u32::from_str_radix(&window.key, 16)?;

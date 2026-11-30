@@ -39,7 +39,7 @@ use windows::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextLengthW,
-                GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MSG,
                 SW_SHOWNORMAL, SetForegroundWindow, WM_HOTKEY,
             },
         },
@@ -51,7 +51,7 @@ use serde_json::Value;
 
 use crate::{
     Output, Settings,
-    capture::capture,
+    capture::{capture, capture_screen},
     overlay::{CursorPreview, Overlay},
 };
 
@@ -970,6 +970,14 @@ impl Desktop {
 
     /// A JPEG of a window, the last resort for genuinely visual questions.
     pub fn screenshot(&self, window: Option<&str>) -> Result<(String, Vec<u8>)> {
+        if window == Some(crate::SCREEN) {
+            self.screen_clear()?;
+            let shot = capture_screen()?;
+            return Ok((
+                format!("screen {}x{}", shot.width, shot.height),
+                shot.jpeg()?,
+            ));
+        }
         let window = self.window(window)?;
         self.blocked(&window)?;
         Ok((header(&window), capture(hwnd(&window))?.jpeg()?))
@@ -1561,6 +1569,27 @@ impl Desktop {
                 child.get_control_type().ok() == Some(ControlType::Window) && hwnd(child) != 0
             })
             .collect()
+    }
+
+    /// A whole-screen picture would show every window, so none of them may be a blocked app.
+    fn screen_clear(&self) -> Result<()> {
+        for window in visible_windows() {
+            let handle = HWND(window as *mut _);
+            if unsafe { IsIconic(handle) }.as_bool() {
+                continue;
+            }
+            let mut text = [0u16; 512];
+            let length = unsafe { GetWindowTextW(handle, &mut text) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(handle, Some(&mut pid)) };
+            let title = String::from_utf16_lossy(&text[..length.max(0) as usize]);
+            if let Some(entry) = self.blocked_entry(&title, &program_name(pid)) {
+                bail!(
+                    "{entry} is on screen and on the blocked apps list, so the whole screen can't be captured. Minimize it, or capture one window instead."
+                );
+            }
+        }
+        Ok(())
     }
 
     fn blocked(&self, window: &UIElement) -> Result<()> {

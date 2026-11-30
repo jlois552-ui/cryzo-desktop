@@ -54,6 +54,7 @@ import type {
 import {
   currentToolError,
   currentToolGroupedRead,
+  currentToolImages,
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
@@ -774,6 +775,7 @@ export function CurrentContextToolGroup(props: {
                                         input={currentToolInput(tool())}
                                         metadata={currentToolMetadata(tool())}
                                         output={currentToolOutput(tool())}
+                                        images={currentToolImages(tool())}
                                         error={currentToolError(tool())}
                                         status={tool().state.status}
                                         defaultOpen={props.toolDefaultOpen?.(tool()) ?? false}
@@ -1168,6 +1170,8 @@ export interface ToolProps {
   tool: string
   sessionID?: string
   output?: string
+  /** Images the tool returned, such as a screenshot the user asked for. */
+  images?: string[]
   status?: string
   hideDetails?: boolean
   defaultOpen?: boolean

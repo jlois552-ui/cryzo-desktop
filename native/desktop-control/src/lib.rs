@@ -193,6 +193,9 @@ pub enum Output {
 }
 
 /// Commands that change something on screen. Reading commands never need approval.
+/// The `window` value that asks `screenshot` for the whole screen.
+pub const SCREEN: &str = "screen";
+
 pub fn acts(command: &str) -> bool {
     matches!(
         command,
@@ -273,7 +276,7 @@ pub fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "window": window } } },
         { "name": "click_at", "description": "Click a screen point. Only for targets that OCR found; prefer act on an element ID.",
           "inputSchema": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "button": { "type": "string", "enum": ["left", "right", "double"] } }, "required": ["x", "y"] } },
-        { "name": "screenshot", "description": "A JPEG of a window. Last resort for genuinely visual questions; snapshot and ocr are far cheaper.",
+        { "name": "screenshot", "description": "A JPEG of a window, or of the whole screen with window \"screen\". Last resort for genuinely visual questions; snapshot and ocr are far cheaper.",
           "inputSchema": { "type": "object", "properties": { "window": window } } },
         { "name": "browser_open", "description": "Open a URL in the Cryzo browser, a Chrome window with its own profile (the user signs in to sites there once), or go \"back\", \"forward\" or \"reload\". Waits for the page to load and returns it as text lines like [b12] link \"Download\".",
           "inputSchema": { "type": "object", "properties": { "url": { "type": "string" } }, "required": ["url"] } },
