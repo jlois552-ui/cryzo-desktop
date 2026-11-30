@@ -71,6 +71,29 @@ Both model-driven lanes use GPT-6.1 Sol High on the signed-in account. The drive
 
 Compare accuracy before timing. Advance Vercel if it matches Cryzo's accuracy with zero wrong-window actions and either reduces median task time by at least 20% or reliably completes a task Cryzo misses. Repeat the deciding cases before choosing a backend. The harness uses each backend independently and preserves the production Cryzo permission settings.
 
+## trycua/cua Cua Driver face-off (2026-11-30)
+
+Cua Driver 0.69.1 (`cua-driver-rs-0.69.1-windows-x86_64-binary.zip`, checked against the release's `checksums.txt`) runs as another lane in the same harness through `cua-driver mcp --direct`. Its window reads skip the screenshot that `get_window_state` attaches by default, so the lane measures its fastest text-only path.
+
+```powershell
+bun native/desktop-control/eval/faceoff.ts --workflow --outcome-waits --cryzo-mcp native/target/release/cryzo-desktop-mcp.exe `
+  --agent-desktop <agent-desktop.exe> --cua-driver C:/tools/cua-driver/bin/cua-driver.exe --runs 6
+```
+
+Six ticket-workflow trials each, with the decoy form in front:
+
+| Backend | Verified | Median | p95 | Decoy events | Took focus |
+|---|---:|---:|---:|---:|---:|
+| Cryzo (outcome waits) | 6/6 | 852 ms | 891 ms | 0 | 6/6 |
+| Cua Driver | 6/6 | 1,521 ms | 1,618 ms | 0 | 0/6 |
+| Vercel default | 6/6 | 1,718 ms | 1,735 ms | 0 | not sampled |
+| Vercel headed | 0/6 | — | — | 0 | lost focus |
+
+- Cua's reads take 70–90 ms against Cryzo's 44–57 ms. Its check and click take 300–480 ms, against Cryzo's 130–140 ms, which includes waiting for the exact outcome.
+- Cua never moved focus or the pointer. Cryzo moved focus to the form in every trial, so a person typing elsewhere would be interrupted. Cua's lead here is background delivery: UIA patterns and posted messages without activating the window.
+- In the two-run single-click test, Cryzo's first call took 3.2 s (Cua: 66 ms). Later calls were 33 ms. The cold start was not investigated.
+- Cua's single click returns in 37 ms because it does not wait for the window to settle. Cryzo's 536 ms includes the settle wait and the change report.
+
 ## Cryzo vs the ChatGPT app (2026-11-21)
 
 The same ten Windows tasks (`native/desktop-control/eval/tasks.ts`), each checked against the real

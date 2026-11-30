@@ -4,7 +4,7 @@ import { createReadStream } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
-import { cryzo, vercel, type Backend } from "./faceoff-backends"
+import { cryzo, cua, vercel, type Backend } from "./faceoff-backends"
 import { copyTicket } from "./faceoff-workflow"
 
 const { values } = parseArgs({
@@ -13,6 +13,7 @@ const { values } = parseArgs({
     "baseline-cryzo-mcp": { type: "string" },
     "outcome-waits": { type: "boolean" },
     "agent-desktop": { type: "string" },
+    "cua-driver": { type: "string" },
     runs: { type: "string", default: "5" },
     workflow: { type: "boolean" },
     "target-foreground": { type: "boolean" },
@@ -35,8 +36,9 @@ if (live && (!values["isolated-windows"] || !values["oauth-db"])) {
 const root = path.resolve(import.meta.dir, "..", "..")
 const cryzoExe = path.resolve(values["cryzo-mcp"] ?? path.join(root, "target", "debug", "cryzo-desktop-mcp.exe"))
 const baselineExe = values["baseline-cryzo-mcp"] && path.resolve(values["baseline-cryzo-mcp"])
+const cuaExe = values["cua-driver"] && path.resolve(values["cua-driver"])
 const vercelExe = path.resolve(values["agent-desktop"] ?? path.join(tmpdir(), "cryzo-agent-desktop-v1.3.1", "agent-desktop.exe"))
-for (const exe of [cryzoExe, vercelExe, baselineExe]) {
+for (const exe of [cryzoExe, vercelExe, baselineExe, cuaExe]) {
   if (!exe) continue
   if (!(await Bun.file(exe).exists())) throw new Error("Executable missing: " + exe)
 }
@@ -52,6 +54,7 @@ await writeFile(path.join(work, "builds.json"), JSON.stringify({
   platform: process.platform, architecture: process.arch, runs,
   cryzo: await digest(cryzoExe), vercel: await digest(vercelExe), vercelVersion: version.split("\n")[0],
   ...(baselineExe && { baselineCryzo: await digest(baselineExe) }),
+  ...(cuaExe && { cua: await digest(cuaExe), cuaVersion: Bun.spawnSync([cuaExe, "--version"]).stdout.toString().trim() }),
 }, null, 2))
 await writeFile(path.join(work, "cryzo.json"), JSON.stringify({
   enabled: true,
@@ -63,6 +66,7 @@ const factories = {
   ...(baselineExe && { "cryzo-baseline": () => cryzo(baselineExe, work) }),
   vercel: () => vercel(vercelExe, work, false, !!values.workflow),
   "vercel-headed": () => vercel(vercelExe, work, true, !!values.workflow),
+  ...(cuaExe && { cua: () => cua(cuaExe) }),
 }
 type Variant = keyof typeof factories
 type Observation = { foreground: string; target: string; decoy: string; source?: string; focusChanges: number; pointerChanges: number }

@@ -192,3 +192,50 @@ export function vercel(binary: string, directory: string, headed: boolean, persi
     async stop() { await mcp?.stop() },
   }
 }
+
+// trycua/cua's Cua Driver over MCP. Reads skip the screenshot get_window_state attaches by default,
+// so this lane measures its fastest text-only path.
+export function cua(binary: string): Backend {
+  const mcp = openMcp([binary, "mcp", "--direct"], process.env)
+  const pids = new Map<string, number>()
+  async function call(name: string, args: object) {
+    const result = await mcp.call(name, { session: "faceoff", ...args })
+    if (result?.isError) throw new Error(result?.content?.[0]?.text ?? "Cua tool failed")
+    return result
+  }
+  return {
+    name: "cua",
+    async windows() {
+      const result = await call("list_windows", {})
+      const list: { window_id: number; pid: number; title: string; app_name: string; bounds: { width: number; height: number } }[] =
+        result.structuredContent.windows
+      return list.map((item) => {
+        pids.set("w-" + item.window_id, item.pid)
+        return { id: "w-" + item.window_id, title: item.title, app: item.app_name, focused: false, area: item.bounds.width * item.bounds.height }
+      })
+    },
+    async inspect(window, name) {
+      const result = await call("get_window_state", {
+        pid: pids.get(window.id), window_id: Number(window.id.slice(2)), include_screenshot: false, ...(name && { query: name }),
+      })
+      const snapshot: string = result.structuredContent.snapshot_id
+      return (result.structuredContent.tree_markdown as string).split("\n").flatMap((line) => {
+        const match = /^\s*- (?:\[(\d+)\] )?(\w+)(?: ("(?:\.|[^"])*"))?/.exec(line)
+        return match ? [{ ref: match[1] && snapshot + ":" + match[1], role: match[2].toLowerCase(), name: match[3] ? JSON.parse(match[3]) : "" }] : []
+      })
+    },
+    async act(window, action, ref, value) {
+      if (action === "press") {
+        const keys = value!.split("+")
+        await call(keys.length > 1 ? "hotkey" : "press_key", keys.length > 1
+          ? { pid: pids.get(window.id), window_id: Number(window.id.slice(2)), keys }
+          : { pid: pids.get(window.id), window_id: Number(window.id.slice(2)), key: keys[0] })
+        return
+      }
+      if (action === "set_text") return void await call("set_value", { element_token: ref, value })
+      if (action === "scroll") return void await call("scroll", { element_token: ref, direction: "down", amount: 3 })
+      await call("click", { element_token: ref, ...(action === "check" && { action: "toggle" }) })
+    },
+    stop: mcp.stop,
+  }
+}
