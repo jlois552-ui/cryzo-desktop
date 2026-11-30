@@ -14,6 +14,7 @@ const { values } = parseArgs({
     "outcome-waits": { type: "boolean" },
     "agent-desktop": { type: "string" },
     "cua-driver": { type: "string" },
+    background: { type: "boolean" },
     runs: { type: "string", default: "5" },
     workflow: { type: "boolean" },
     "target-foreground": { type: "boolean" },
@@ -61,8 +62,16 @@ await writeFile(path.join(work, "cryzo.json"), JSON.stringify({
   approval: "never",
   auditLog: path.join(work, "cryzo-audit.log"),
 }))
+// The same Cryzo build with "work in the background" turned on.
+await writeFile(path.join(work, "cryzo-background.json"), JSON.stringify({
+  enabled: true,
+  approval: "never",
+  background: true,
+  auditLog: path.join(work, "cryzo-audit.log"),
+}))
 const factories = {
   cryzo: () => cryzo(cryzoExe, work),
+  ...(values.background && { "cryzo-background": () => cryzo(cryzoExe, work, "cryzo-background.json") }),
   ...(baselineExe && { "cryzo-baseline": () => cryzo(baselineExe, work) }),
   vercel: () => vercel(vercelExe, work, false, !!values.workflow),
   "vercel-headed": () => vercel(vercelExe, work, true, !!values.workflow),
@@ -134,7 +143,8 @@ async function fixtureRun(variant: Variant, run: number): Promise<Scripted> {
         throw new Error("Fixture could not establish a foreground target")
       }
       outcome.background = before.foreground !== before.target
-      outcome.workflow = await copyTicket(backend, source, target, directory, tag, !!values["outcome-waits"] && variant === "cryzo")
+      const waits = !!values["outcome-waits"] && (variant === "cryzo" || variant === "cryzo-background")
+      outcome.workflow = await copyTicket(backend, source, target, directory, tag, waits)
       const after = await observation(directory)
       outcome.focusChanged = before.focusChanges !== after.focusChanges
       outcome.pointerMoved = before.pointerChanges !== after.pointerChanges

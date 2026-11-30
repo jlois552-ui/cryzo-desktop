@@ -108,6 +108,19 @@ export const SettingsComputer: Component = () => {
                   </SettingsRow>
 
                   <SettingsRow
+                    title={language.t("settings.computer.row.background.title")}
+                    description={language.t("settings.computer.row.background.description")}
+                  >
+                    <div data-action="settings-computer-background">
+                      <Switch
+                        checked={settings().background}
+                        disabled={!settings().enabled}
+                        onChange={(background) => update({ background })}
+                      />
+                    </div>
+                  </SettingsRow>
+
+                  <SettingsRow
                     title={language.t("settings.computer.row.stop.title")}
                     description={language.t("settings.computer.row.stop.description")}
                   >

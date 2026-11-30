@@ -425,6 +425,7 @@ pub async fn desktop_call(
                 "enabled": settings.enabled,
                 "approval": settings.approval,
                 "typeIntoPasswords": settings.type_into_passwords,
+                "background": settings.background,
                 "blockedApps": settings.blocked_apps,
             }))
         }
@@ -434,6 +435,7 @@ pub async fn desktop_call(
             settings.enabled = next["enabled"].as_bool().ok_or("invalid computer use setting")?;
             settings.approval = serde_json::from_value(next["approval"].clone()).map_err(|e| e.to_string())?;
             settings.type_into_passwords = next["typeIntoPasswords"].as_bool().ok_or("invalid computer use setting")?;
+            settings.background = next["background"].as_bool().unwrap_or(settings.background);
             settings.blocked_apps = serde_json::from_value(next["blockedApps"].clone()).map_err(|e| e.to_string())?;
             settings.save().map_err(|e| format!("{e:#}"))?;
             Ok(Value::Null)

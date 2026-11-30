@@ -64,6 +64,7 @@ const ComputerUse = Schema.Struct({
   enabled: Schema.Boolean,
   approval: Schema.Literals(["always", "per_app", "never"]),
   typeIntoPasswords: Schema.Boolean,
+  background: Schema.Boolean,
   blockedApps: Schema.Array(Schema.String),
 })
 

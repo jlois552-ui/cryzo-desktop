@@ -31,6 +31,8 @@ export type ComputerUseSettings = {
   /** When agents ask before acting: every action, once per app in each session, or never. */
   approval: "always" | "per_app" | "never"
   typeIntoPasswords: boolean
+  /** Act without bringing apps to the front where the app allows it, so the user can keep working. */
+  background: boolean
   blockedApps: readonly string[]
 }
 

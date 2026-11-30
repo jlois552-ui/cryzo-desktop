@@ -64,8 +64,8 @@ function openMcp(command: string[], env: typeof process.env) {
   }
 }
 
-export function cryzo(binary: string, directory: string): Backend {
-  const mcp = openMcp([binary], { ...process.env, CRYZO_DESKTOP_CONFIG: path.join(directory, "cryzo.json") })
+export function cryzo(binary: string, directory: string, config = "cryzo.json"): Backend {
+  const mcp = openMcp([binary], { ...process.env, CRYZO_DESKTOP_CONFIG: path.join(directory, config) })
   async function call(name: string, args?: object): Promise<string> {
     const result = await mcp.call(name, args)
     const text = result?.content?.[0]?.text

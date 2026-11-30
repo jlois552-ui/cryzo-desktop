@@ -24,7 +24,7 @@ use uiautomation::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
@@ -38,9 +38,10 @@ use windows::{
             },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextLengthW,
-                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, MSG,
-                SW_SHOWNORMAL, SetForegroundWindow, WM_HOTKEY,
+                BM_CLICK, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW,
+                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+                IsWindowVisible, MSG, PostMessageW, SMTO_ABORTIFHUNG, SW_SHOWNORMAL,
+                SendMessageTimeoutW, SetForegroundWindow, WM_HOTKEY, WM_SETTEXT,
             },
         },
     },
@@ -623,6 +624,9 @@ impl Desktop {
         };
         stopped()?;
         match action {
+            // UI Automation's invoke activates a classic button's window, so in the background
+            // the click goes straight to the button instead.
+            "click" if self.settings.background && click_quietly(&element) => {}
             "click" => match element.get_pattern::<UIInvokePattern>() {
                 Ok(pattern) => pattern.invoke()?,
                 Err(_) => {
@@ -673,14 +677,22 @@ impl Desktop {
                     );
                 }
                 stopped()?;
-                let set = field.is_some_and(|pattern| pattern.set_value(text).is_ok());
+                // UI Automation's value pattern activates a classic text box's window, so in the
+                // background the text goes straight to the control instead.
+                let quiet = self.settings.background && set_text_quietly(&element, text);
+                let set = quiet || field.is_some_and(|pattern| pattern.set_value(text).is_ok());
                 if !set {
                     before_input()?;
                     element.set_focus()?;
                     type_text(text, None)?;
                 }
             }
-            "toggle" => element.get_pattern::<UITogglePattern>()?.toggle()?,
+            "toggle" => {
+                let pattern = element.get_pattern::<UITogglePattern>()?;
+                if !(self.settings.background && toggle_quietly(&element, &pattern)) {
+                    pattern.toggle()?;
+                }
+            }
             // Many list items only respond to a click (Windows Settings pages, for one).
             "select" => match element.get_pattern::<UISelectionItemPattern>() {
                 Ok(pattern) => pattern.select()?,
@@ -2054,6 +2066,71 @@ fn bring_forward(window: &UIElement) {
     // Either call alone can be refused by Windows' foreground rules; together they usually work.
     let _ = window.set_focus();
     let _ = unsafe { SetForegroundWindow(HWND(hwnd(window) as *mut _)) };
+}
+
+/// Whether the element is a classic Win32 button, check box or radio button.
+fn classic_button(control: HWND) -> bool {
+    let mut class = [0u16; 128];
+    let length = unsafe { GetClassNameW(control, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]).to_lowercase();
+    class == "button" || class.contains(".button.")
+}
+
+/// Clicks a classic Win32 button by posting BM_CLICK to it, which leaves its window where it is.
+/// Posted rather than sent, so a click that opens a dialog doesn't hold this call. False when the
+/// element isn't one, so the caller clicks it another way.
+fn click_quietly(element: &UIElement) -> bool {
+    let control = HWND(hwnd(element) as *mut _);
+    !control.0.is_null()
+        && classic_button(control)
+        && unsafe { PostMessageW(Some(control), BM_CLICK, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// Toggles a classic Win32 check box with a posted BM_CLICK, then confirms its state changed.
+/// False when it isn't one or nothing changed in time, so the caller toggles it another way.
+fn toggle_quietly(element: &UIElement, pattern: &UITogglePattern) -> bool {
+    let Ok(before) = pattern.get_toggle_state() else {
+        return false;
+    };
+    if !click_quietly(element) {
+        return false;
+    }
+    (0..25).any(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        pattern
+            .get_toggle_state()
+            .is_ok_and(|state| state != before)
+    })
+}
+
+/// Sets a classic Win32 text box's text with WM_SETTEXT, which leaves its window where it is.
+/// False when the element isn't one or the control refused, so the caller sets it another way.
+fn set_text_quietly(element: &UIElement, text: &str) -> bool {
+    let control = HWND(hwnd(element) as *mut _);
+    if control.0.is_null() {
+        return false;
+    }
+    let mut class = [0u16; 128];
+    let length = unsafe { GetClassNameW(control, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]).to_lowercase();
+    // "Edit", WinForms' "WindowsForms10.EDIT...", and rich edit boxes ("RichEdit20W", "RICHEDIT50W").
+    if !(class == "edit" || class.contains(".edit.") || class.contains("richedit")) {
+        return false;
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut result = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            control,
+            WM_SETTEXT,
+            WPARAM(0),
+            LPARAM(wide.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut result),
+        )
+    };
+    sent.0 != 0 && result != 0
 }
 
 fn hwnd(element: &UIElement) -> isize {

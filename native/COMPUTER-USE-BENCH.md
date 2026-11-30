@@ -94,6 +94,26 @@ Six ticket-workflow trials each, with the decoy form in front:
 - In the two-run single-click test, Cryzo's first call took 3.2 s (Cua: 66 ms). Later calls were 33 ms. The cold start was not investigated.
 - Cua's single click returns in 37 ms because it does not wait for the window to settle. Cryzo's 536 ms includes the settle wait and the change report.
 
+### Work in the background (2026-11-30)
+
+Settings > Computer use > Work in the background (`"background": true` in the desktop-control settings) is off by default. A per-step probe found that UI Automation's value and invoke patterns activate a classic Win32 control's window. With the option on, Cryzo sends the change straight to the control instead and leaves the window where it is:
+- text goes into classic and rich edit boxes with WM_SETTEXT;
+- buttons get a posted BM_CLICK;
+- check boxes get a posted BM_CLICK, then a check that their state changed.
+
+Anything else, or a control that doesn't respond, falls back to the usual path. Keyboard shortcuts and physical clicks still bring the app to the front, because Windows only delivers them there. Websites never needed the option: the browser tools drive Cryzo's Chrome window over the DevTools protocol, without the mouse or keyboard.
+
+Add `--background` to the workflow command for a `cryzo-background` lane. Six trials each:
+
+| Backend | Verified | Median | p95 | Took focus |
+|---|---:|---:|---:|---:|
+| Cryzo (outcome waits) | 6/6 | 863 ms | 874 ms | 6/6 |
+| Cryzo, background (outcome waits) | 6/6 | 836 ms | 864 ms | 0/6 |
+| Cua Driver | 6/6 | 1,512 ms | 1,560 ms | 0/6 |
+| Vercel default | 6/6 | 1,774 ms | 1,812 ms | not sampled |
+
+None of the lanes moved the pointer or changed the decoy form.
+
 ## Cryzo vs the ChatGPT app (2026-11-21)
 
 The same ten Windows tasks (`native/desktop-control/eval/tasks.ts`), each checked against the real

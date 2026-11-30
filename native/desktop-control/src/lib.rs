@@ -74,6 +74,10 @@ pub struct Settings {
     pub approval: Approval,
     /// Allow typing into password fields. Off by default.
     pub type_into_passwords: bool,
+    /// Prefer ways of acting that leave the app where it is, so the user can keep working in
+    /// another window. Off by default. Keyboard shortcuts and physical clicks still bring the app
+    /// to the front, since Windows delivers them only there.
+    pub background: bool,
     /// Apps that cannot be read or controlled, matched case-insensitively against the window title
     /// and the process name. Pre-filled, fully editable, can be emptied.
     pub blocked_apps: Vec<String>,
@@ -101,6 +105,7 @@ impl Default for Settings {
             enabled: false,
             approval: Approval::Always,
             type_into_passwords: false,
+            background: false,
             blocked_apps: [
                 "1Password",
                 "Bitwarden",
@@ -415,6 +420,10 @@ mod tests {
         .unwrap();
         assert_eq!(settings.approval, Approval::PerApp);
         assert_eq!(settings.max_lines, 250);
+        assert!(
+            !settings.background,
+            "work in the background is off unless the user turns it on"
+        );
         let written = serde_json::to_value(&settings).unwrap();
         assert_eq!(written["approval"], "per_app");
         assert_eq!(written["typeIntoPasswords"], false);

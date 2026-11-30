@@ -1041,6 +1041,9 @@ export const dict = {
   "settings.computer.approval.never": "Never",
   "settings.computer.row.passwords.title": "Type into password fields",
   "settings.computer.row.passwords.description": "Off by default, so agents can't enter or change passwords.",
+  "settings.computer.row.background.title": "Work in the background",
+  "settings.computer.row.background.description":
+    "Fill in fields and press buttons without bringing the app to the front, so you can keep working. Shortcuts and some clicks still need the app in front.",
   "settings.computer.row.stop.title": "Stop shortcut",
   "settings.computer.row.stop.description": "Stops every action at once, from any app. Always on.",
   "settings.computer.row.stop.keys": "Ctrl+Alt+Esc",
