@@ -68,8 +68,9 @@ pub enum Operation {
     PageErrors {},
     /// A picture of the preview, for models that see images.
     PageScreenshot {},
-    /// Checks the app is ready to go live and shows the user a Publish card. Publishing itself
-    /// is always the user's click, so it needs no approval and never deploys.
+    /// Checks the app and publishes it privately, so only its owner can open it. An app that is
+    /// public, or a publish that would delete live data, gets a Publish card for the user's click
+    /// instead, so nothing others can see changes without them.
     Publish {},
 }
 

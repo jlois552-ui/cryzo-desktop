@@ -2,6 +2,7 @@ import { createResource, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode/ui/button"
 import { Dialog, DialogTitle } from "@opencode/ui/dialog"
+import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { TextField } from "@opencode/ui/text-field"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -10,11 +11,12 @@ import { cloudRequest } from "./api"
 import { AppSecrets } from "./app-secrets"
 
 type Problem = { path: string; reason: string }
-type App = { slug: string; url: string | null }
+type App = { slug: string; url: string | null; visibility?: string; view?: string | null }
+type Visibility = "private" | "public"
 
 /**
- * Publish, like Cursor's tray and Lovable's Publish button: pick the address, run the checks,
- * and get the live link. Problems are listed so the user or the agent can fix them first, and a
+ * Publish, like Cursor's tray and Lovable's Publish button: pick the address and who can open it,
+ * run the checks, and get the live link. Like ChatGPT Sites, an app is private until made public. Problems are listed so the user or the agent can fix them first, and a
  * publish that would delete live data waits for the user's yes.
  */
 export function DialogPublish(props: { directory: string }) {
@@ -29,10 +31,12 @@ export function DialogPublish(props: { directory: string }) {
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "")
         .slice(0, 40) || "my-app",
+    visibility: "private" as Visibility,
     busy: false,
     publishing: false,
     error: "",
     url: "",
+    view: "",
     warning: "",
     problems: [] as Problem[],
     risky: [] as Problem[],
@@ -69,11 +73,12 @@ export function DialogPublish(props: { directory: string }) {
       .catch(() => [] as App[]),
   )
 
-  // An app that went live before keeps the address it was published at, unless the user already typed another.
+  // An app that went live before keeps the address and audience it was published with, unless the user already typed another.
   const suggested = state.slug
   void call("app")
     .then((data) => {
       if (typeof data.slug === "string" && data.slug && state.slug === suggested) setState("slug", data.slug)
+      if (data.visibility === "public" || data.visibility === "private") setState("visibility", data.visibility)
     })
     .catch(() => undefined)
 
@@ -88,12 +93,15 @@ export function DialogPublish(props: { directory: string }) {
 
   const publish = (confirm = false) =>
     run(async () => {
-      setState({ url: "", warning: "", problems: [], risky: [], publishing: true })
-      const data = await call("publish", { slug: state.slug, confirm }).finally(() => setState("publishing", false))
+      setState({ url: "", view: "", warning: "", problems: [], risky: [], publishing: true })
+      const data = await call("publish", { slug: state.slug, confirm, visibility: state.visibility }).finally(() =>
+        setState("publishing", false),
+      )
       setState({
         problems: Array.isArray(data.problems) ? (data.problems as Problem[]) : [],
         risky: Array.isArray(data.confirm) ? (data.confirm as Problem[]) : [],
         url: typeof data.url === "string" ? data.url : "",
+        view: typeof data.view === "string" ? data.view : "",
         warning: typeof data.warning === "string" ? data.warning : "",
       })
       void refetch()
@@ -102,7 +110,7 @@ export function DialogPublish(props: { directory: string }) {
   const unpublish = (slug: string) =>
     run(async () => {
       await call("apps/unpublish", { slug })
-      setState({ confirm: "", manage: "", url: "" })
+      setState({ confirm: "", manage: "", url: "", view: "" })
       void refetch()
     })
 
@@ -138,6 +146,19 @@ export function DialogPublish(props: { directory: string }) {
             disabled={state.busy}
             autofocus
           />
+          <RadioGroup
+            label={language.t("publish.visibility")}
+            value={state.visibility}
+            onChange={(value) => setState("visibility", value === "public" ? "public" : "private")}
+            disabled={state.busy}
+          >
+            <RadioItem
+              value="private"
+              label={language.t("publish.visibility.private")}
+              description={language.t("publish.visibility.private.description")}
+            />
+            <RadioItem value="public" label={language.t("publish.visibility.public")} />
+          </RadioGroup>
           <Button type="submit" variant="contrast" size="large" disabled={state.busy || !state.slug}>
             {state.publishing ? language.t("publish.busy") : language.t("publish.action")}
           </Button>
@@ -173,7 +194,9 @@ export function DialogPublish(props: { directory: string }) {
 
         <Show when={state.url}>
           <div class="flex flex-col gap-2">
-            <p class="text-[13px] font-[530] text-v2-text-text-base">{language.t("publish.live")}</p>
+            <p class="text-[13px] font-[530] text-v2-text-text-base">
+              {state.view ? language.t("publish.private") : language.t("publish.live")}
+            </p>
             <Show when={state.warning}>
               <p class="text-[12px] leading-4 text-v2-text-text-muted">{state.warning}</p>
             </Show>
@@ -185,7 +208,7 @@ export function DialogPublish(props: { directory: string }) {
               label={language.t("publish.link")}
               hideLabel
             />
-            <Button variant="neutral" size="large" onClick={() => platform.openExternal(state.url)}>
+            <Button variant="neutral" size="large" onClick={() => platform.openExternal(state.view || state.url)}>
               {language.t("publish.open")}
             </Button>
           </div>
@@ -199,7 +222,10 @@ export function DialogPublish(props: { directory: string }) {
                 <div class="flex flex-col gap-2">
                   <div class="flex items-center gap-2 text-[13px]">
                     <span class="min-w-0 flex-1 truncate font-mono text-v2-text-text-base">{app.url ?? app.slug}</span>
-                    <Show when={app.url}>
+                    <Show when={app.visibility === "private"}>
+                      <span class="text-[12px] text-v2-text-text-muted">{language.t("publish.private.tag")}</span>
+                    </Show>
+                    <Show when={app.view ?? app.url}>
                       {(url) => (
                         <Button size="small" variant="ghost-muted" onClick={() => platform.openExternal(url())}>
                           {language.t("publish.open")}

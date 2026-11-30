@@ -102,7 +102,7 @@ export function readAssetRouting(value: unknown): AssetRouting {
 }
 
 // Set by Cryzo on every publish; the user can't replace or remove them.
-const MANAGED = new Set(["BETTER_AUTH_SECRET", "APP_URL", "DB", "ASSETS"])
+const MANAGED = new Set(["BETTER_AUTH_SECRET", "APP_URL", "DB", "ASSETS", "CRYZO_VIEW_KEY"])
 // Cloudflare's limit for one Worker secret.
 const MAX_SECRET_BYTES = 5 * 1024
 
@@ -143,3 +143,96 @@ export function readStorage(value: unknown): Storage {
 }
 
 export const bucketName = (slug: string) => `app-${slug}`
+
+export type Visibility = "private" | "public"
+
+/** Who can open the app. Like ChatGPT Sites, a new app is private unless the user says otherwise. */
+export function readVisibility(value: unknown): Visibility {
+  return value === "public" ? "public" : "private"
+}
+
+// How long a private app's link from Cryzo works, and how long the browser that opened it stays in.
+const LINK_DAYS = 7
+const VISIT_DAYS = 30
+export const GATE_MODULE = "__cryzo_gate.js"
+
+/** HMAC-SHA256 of `text`, base64url, as the gate in front of a private app computes it. */
+export async function sign(key: string, text: string) {
+  const encoder = new TextEncoder()
+  const imported = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", imported, encoder.encode(text)))
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+}
+
+/** The owner's link to a private app: it lets one browser in for VISIT_DAYS when opened within LINK_DAYS. */
+export async function viewLink(url: string, slug: string, key: string, now = Date.now()) {
+  const expires = Math.floor(now / 1000) + LINK_DAYS * 86_400
+  return `${url}/__cryzo/open?t=${expires}.${await sign(key, `open.${slug}.${expires}`)}`
+}
+
+/**
+ * The Worker module in front of a private app. It admits a browser that opened the owner's link
+ * from Cryzo, then routes each request as the app's own asset settings would have: static files
+ * first, its server for its `run_worker_first` paths and for anything that isn't a file.
+ */
+export function gateModule(input: { slug: string; main?: string; routing: AssetRouting }) {
+  const server = input.main !== undefined
+  return `${server ? `import app from ${JSON.stringify("./" + input.main)}
+` : ""}const SLUG = ${JSON.stringify(input.slug)}
+const FIRST = ${JSON.stringify(input.routing.run_worker_first ?? false)}
+const VISIT = ${VISIT_DAYS * 86_400}
+const COOKIE = "__Host-cryzo_view"
+const encoder = new TextEncoder()
+
+async function sign(key, text) {
+  const imported = await crypto.subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+  const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", imported, encoder.encode(text)))
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")
+}
+
+async function valid(env, purpose, token) {
+  const [expires, signature] = (token ?? "").split(".")
+  if (!env.CRYZO_VIEW_KEY || !signature || !(Number(expires) > Date.now() / 1000)) return false
+  const expected = encoder.encode(await sign(env.CRYZO_VIEW_KEY, purpose + "." + SLUG + "." + expires))
+  const given = encoder.encode(signature)
+  // Compared in constant time, so response timing reveals nothing about the right signature.
+  return expected.byteLength === given.byteLength && expected.reduce((difference, byte, index) => difference | (byte ^ given[index]), 0) === 0
+}
+
+function page(status, title, text) {
+  const html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>" + title +
+    "</title><body style='font:16px system-ui;max-width:32rem;margin:20vh auto;padding:0 1.5rem;color:#222'><h1 style='font-size:1.25rem'>" +
+    title + "</h1><p>" + text + "</p>"
+  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+}
+
+function first(path) {
+  if (FIRST === true) return true
+  if (!Array.isArray(FIRST)) return false
+  const matches = (rule) => new RegExp("^" + rule.replace(/[.+?^\${}()|[\\]\\\\]/g, "\\\\$&").replaceAll("*", ".*") + "$").test(path)
+  return FIRST.some((rule) => !rule.startsWith("!") && matches(rule)) && !FIRST.some((rule) => rule.startsWith("!") && matches(rule.slice(1)))
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url)
+    if (url.pathname === "/__cryzo/open") {
+      if (!(await valid(env, "open", url.searchParams.get("t"))))
+        return page(403, "This link has expired", "Open the app again from Cryzo to get a new link.")
+      const expires = Math.floor(Date.now() / 1000) + VISIT
+      const visit = expires + "." + (await sign(env.CRYZO_VIEW_KEY, "visit." + SLUG + "." + expires))
+      return new Response(null, {
+        status: 303,
+        headers: { Location: "/", "Cache-Control": "no-store", "Set-Cookie": COOKIE + "=" + visit + "; Max-Age=" + VISIT + "; Path=/; Secure; HttpOnly; SameSite=Lax" },
+      })
+    }
+    const cookie = (request.headers.get("Cookie") ?? "").split(/;\\s*/).find((part) => part.startsWith(COOKIE + "="))
+    if (!(await valid(env, "visit", cookie?.slice(COOKIE.length + 1))))
+      return page(401, "This app is private", "Only its owner can open it. If it's yours, open it from Cryzo.")
+${server ? `    if (first(url.pathname) || (request.method !== "GET" && request.method !== "HEAD")) return app.fetch(request, env, ctx)
+    const asset = await env.ASSETS.fetch(request)
+    return asset.status === 404 ? app.fetch(request, env, ctx) : asset` : "    return env.ASSETS.fetch(request)"}
+  },
+}
+`
+}

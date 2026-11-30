@@ -34,6 +34,8 @@ export const update = internalMutation({
     secret: v.optional(v.boolean()),
     url: v.optional(v.string()),
     publishedAt: v.optional(v.number()),
+    visibility: v.optional(v.union(v.literal("private"), v.literal("public"))),
+    viewKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db
@@ -64,7 +66,12 @@ export const list = internalQuery({
       .query("cloudApps")
       .withIndex("by_user", (q) => q.eq("user", args.user))
       .take(50)
-    return rows.map((row) => ({ slug: row.slug, url: row.url ?? null, publishedAt: row.publishedAt ?? null }))
+    return rows.map((row) => ({
+      slug: row.slug,
+      url: row.url ?? null,
+      publishedAt: row.publishedAt ?? null,
+      visibility: row.visibility ?? "public",
+    }))
   },
 })
 

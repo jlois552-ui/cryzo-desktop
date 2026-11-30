@@ -2,7 +2,23 @@ import { describe, expect, test } from "bun:test"
 import { convexTest } from "convex-test"
 import schema from "../convex/schema"
 import { internal } from "../convex/_generated/api"
-import { manifestProblem, readAssetRouting, readMigrations, readModules, readStorage, secretProblem, slugProblem } from "../convex/lib/apps"
+import { mkdtemp, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import {
+  GATE_MODULE,
+  gateModule,
+  manifestProblem,
+  readAssetRouting,
+  readMigrations,
+  readModules,
+  readStorage,
+  readVisibility,
+  secretProblem,
+  slugProblem,
+  viewLink,
+  type AssetRouting,
+} from "../convex/lib/apps"
 
 const modules = {
   "../convex/apps/store.ts": () => import("../convex/apps/store"),
@@ -48,7 +64,7 @@ describe("published apps", () => {
     await expect(t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" })).rejects.toThrow("Unpublish notes")
     await t.mutation(internal.apps.store.remove, { user: "ana", slug: "notes" })
     await t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" })
-    expect(await t.query(internal.apps.store.list, { user: "ana" })).toEqual([{ slug: "shop", url: null, publishedAt: null }])
+    expect(await t.query(internal.apps.store.list, { user: "ana" })).toEqual([{ slug: "shop", url: null, publishedAt: null, visibility: "public" }])
   })
 })
 
@@ -104,5 +120,64 @@ describe("app storage", () => {
     expect(readMigrations(undefined)).toEqual([])
     expect(() => readMigrations([{ name: "../0001.sql", hash }])).toThrow()
     expect(() => readMigrations([{ name: "0001.sql", hash: "short" }])).toThrow()
+  })
+})
+
+describe("private apps", () => {
+  const key = "k".repeat(64)
+  const site = "https://notes.cryzo.dev"
+
+  // Loads the real gate in front of a stand-in app whose server and static files say who answered.
+  async function gate(routing: AssetRouting, server = true) {
+    const folder = await mkdtemp(path.join(tmpdir(), "cryzo-gate-"))
+    await writeFile(path.join(folder, "index.js"), "export default { fetch: (request) => new Response('server ' + new URL(request.url).pathname) }")
+    await writeFile(path.join(folder, GATE_MODULE), gateModule({ slug: "notes", main: server ? "index.js" : undefined, routing }))
+    const module = (await import(path.join(folder, GATE_MODULE))).default as { fetch(request: Request, env: object, ctx: object): Promise<Response> }
+    const env = {
+      CRYZO_VIEW_KEY: key,
+      ASSETS: { fetch: async (request: Request) => (new URL(request.url).pathname === "/missing" ? new Response("", { status: 404 }) : new Response("file")) },
+    }
+    return (url: string, init?: RequestInit) => module.fetch(new Request(url, init), env, {})
+  }
+
+  async function signedIn(open: (url: string, init?: RequestInit) => Promise<Response>) {
+    const response = await open(await viewLink(site, "notes", key))
+    expect(response.status).toBe(303)
+    expect(response.headers.get("Location")).toBe("/")
+    const cookie = response.headers.get("Set-Cookie")!
+    expect(cookie).toContain("HttpOnly")
+    expect(cookie).toContain("Secure")
+    return { headers: { Cookie: cookie.split(";")[0] } }
+  }
+
+  test("new apps are private unless the user makes them public", () => {
+    expect(readVisibility(undefined)).toBe("private")
+    expect(readVisibility("public")).toBe("public")
+    expect(readVisibility("anything")).toBe("private")
+    expect(secretProblem("CRYZO_VIEW_KEY", "x")).toBeDefined()
+  })
+
+  test("only a browser that opened the owner's link gets in", async () => {
+    const open = await gate({ not_found_handling: "single-page-application", run_worker_first: ["/api/*"] })
+    expect((await open(site + "/")).status).toBe(401)
+    expect((await open(site + "/api/notes")).status).toBe(401)
+    const forged = (await viewLink(site, "notes", "other key")).replace("other", "")
+    expect((await open(forged)).status).toBe(403)
+    const expired = await viewLink(site, "notes", key, Date.now() - 8 * 86_400_000)
+    expect((await open(expired)).status).toBe(403)
+    const visit = await signedIn(open)
+    expect(await (await open(site + "/", visit)).text()).toBe("file")
+    expect((await open(site + "/", { headers: { Cookie: "__Host-cryzo_view=" + visit.headers.Cookie.split("=")[1].slice(0, -2) + "xx" } })).status).toBe(401)
+  })
+
+  test("a signed-in visit is routed as the app's own settings say", async () => {
+    const open = await gate({ not_found_handling: "single-page-application", run_worker_first: ["/api/*", "!/api/docs"] })
+    const visit = await signedIn(open)
+    expect(await (await open(site + "/api/notes", visit)).text()).toBe("server /api/notes")
+    expect(await (await open(site + "/api/docs", visit)).text()).toBe("file")
+    expect(await (await open(site + "/missing", visit)).text()).toBe("server /missing")
+    expect(await (await open(site + "/form", { ...visit, method: "POST" })).text()).toBe("server /form")
+    const assetsOnly = await gate({ not_found_handling: "single-page-application" }, false)
+    expect(await (await assetsOnly(site + "/missing", await signedIn(assetsOnly))).status).toBe(404)
   })
 })

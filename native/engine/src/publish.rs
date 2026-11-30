@@ -180,8 +180,9 @@ pub fn slug(root: &Path) -> String {
     slug
 }
 
-/// The live address of the user's app with this slug, when they're signed in and it's published.
-async fn live(slug: &str) -> Option<String> {
+/// The user's published app with this slug (its address and who can open it), when they're
+/// signed in and it's published.
+async fn live(slug: &str) -> Option<Value> {
     let apps = remote::call(
         reqwest::Method::GET,
         "apps",
@@ -190,51 +191,104 @@ async fn live(slug: &str) -> Option<String> {
     )
     .await
     .ok()?;
-    apps.as_array()?.iter().find(|app| app["slug"] == slug)?["url"]
-        .as_str()
-        .map(str::to_owned)
+    apps.as_array()?
+        .iter()
+        .find(|app| app["slug"] == slug && app["url"].is_string())
+        .cloned()
 }
 
-/// What the session's Publish button needs: whether the folder is an app with a database and
-/// sign-in, whether it's built, its address, and its live link once published.
+/// The owner's way in: a fresh private link for a private app, or its public address. Links are
+/// made when asked for and never given to the agent, since one lets a browser into the app.
+async fn view(slug: &str) -> Option<String> {
+    let opened = remote::call(
+        reqwest::Method::POST,
+        "apps/view",
+        Some(remote::account().ok()?),
+        json!({"slug":slug}),
+    )
+    .await
+    .ok()?;
+    opened["url"].as_str().map(str::to_owned)
+}
+
+/// What the session's Publish button and card need: whether the folder is an app with a database
+/// and sign-in, whether it's built, its address, who can open it, and the owner's link.
 async fn app(RawQuery(query): RawQuery) -> ApiResult {
     let root = crate::desktop_api::directory(query.as_deref()).map_err(invalid)?;
-    let app = is_app(&root);
     let slug = slug(&root);
-    let url = if app { live(&slug).await } else { None };
-    Ok(Json(
-        json!({"app":app,"built":output(&root).is_ok(),"slug":slug,"url":url}),
-    ))
+    let app = live(&slug).await;
+    let open = match app {
+        Some(_) => view(&slug).await,
+        None => None,
+    };
+    Ok(Json(json!({
+        "app": is_app(&root),
+        "built": output(&root).is_ok(),
+        "slug": slug,
+        "url": app.as_ref().map(|app| app["url"].clone()),
+        "visibility": app.as_ref().map(|app| app["visibility"].clone()),
+        "view": open,
+    })))
 }
 
-/// The agent's `publish` tool. It runs every check a publish would, so the agent fixes problems
-/// first, and then leaves going live to the user: the chat shows a Publish card they click.
+/// The agent's `publish` tool. Like ChatGPT Sites, a finished app goes live privately without a
+/// click: only the owner can open it, through the card in the chat. It runs every check a publish
+/// would, so the agent fixes problems first. Anything others could see stays the user's click on
+/// the card: updating an app that is already public, or a publish that would delete live data.
 pub async fn prepare(root: &Path) -> Result<Value> {
     let problems = check(root)?;
     ensure!(problems.is_empty(), "{}", listed(&problems));
     output(root)?;
     let slug = slug(root);
-    if let Ok(account) = remote::account() {
-        let live: Vec<Value> = remote::call(
+    let account = remote::account().context("Sign in to Cryzo to publish apps.")?;
+    let live_migrations: Vec<Value> = serde_json::from_value(
+        remote::call(
             reqwest::Method::POST,
             "apps/migrations",
             Some(account),
             json!({"slug":slug}),
         )
-        .await
-        .ok()
-        .and_then(|ran| serde_json::from_value(ran).ok())
-        .unwrap_or_default();
-        let problems = migration_problems(&migrations(root)?, &live);
-        ensure!(problems.is_empty(), "{}", listed(&problems));
+        .await?,
+    )
+    .unwrap_or_default();
+    let local = migrations(root)?;
+    let problems = migration_problems(&local, &live_migrations);
+    ensure!(problems.is_empty(), "{}", listed(&problems));
+    let existing = live(&slug).await;
+    let public = existing
+        .as_ref()
+        .is_some_and(|app| app["visibility"] == "public");
+    let risky = risky_migrations(&local, &live_migrations);
+    if public || !risky.is_empty() {
+        let why = if public {
+            "This app is public, so updating it is the user's choice."
+        } else {
+            "This publish would delete live data, so it needs the user's yes."
+        };
+        return Ok(json!({
+            "ready": true,
+            "slug": slug,
+            "url": existing.map(|app| app["url"].clone()),
+            "next": format!("{why} The chat now shows a Publish card; tell them to click it. You can't publish this yourself."),
+        }));
     }
-    let url = live(&slug).await;
+    let published = deploy(root, &slug, &local, "private").await?;
+    remember(root, &slug);
     Ok(json!({
-        "ready": true,
+        "published": true,
+        "visibility": "private",
         "slug": slug,
-        "url": url,
-        "next": "The chat now shows the user a Publish card. Tell them to click Publish on it to put the app live; you can't publish it yourself.",
+        "url": published["url"],
+        "warning": published["warning"],
+        "next": "The app is live privately: only the user can open it, with the Open button on the card now in the chat, on this computer or their phone. Anyone else who visits the address is turned away. Tell them it's published privately and that they can make it public from the card. Don't offer the address as a way to open it.",
     }))
+}
+
+/// Remembered so the Publish button and the agent's card use this address next time. The app
+/// is already live, so failing to remember it isn't an error.
+fn remember(root: &Path, slug: &str) {
+    let _ = std::fs::create_dir_all(root.join(".cryzo"))
+        .and_then(|()| std::fs::write(root.join(CHOSEN), json!({"slug":slug}).to_string()));
 }
 
 fn listed(problems: &[Problem]) -> String {
@@ -274,14 +328,22 @@ async fn publish(
     if !risky.is_empty() && input["confirm"] != true {
         return Ok(Json(json!({"problems":[],"confirm":risky})));
     }
-    let live = deploy(&root, slug, &local).await.map_err(invalid)?;
-    // Remembered so the Publish button and the agent's card use this address next time. The app
-    // is already live, so failing to remember it isn't an error.
-    let _ = std::fs::create_dir_all(root.join(".cryzo"))
-        .and_then(|()| std::fs::write(root.join(CHOSEN), json!({"slug":slug}).to_string()));
-    Ok(Json(
-        json!({"problems":[],"url":live["url"],"warning":live["warning"]}),
-    ))
+    let visibility = if input["visibility"] == "public" {
+        "public"
+    } else {
+        "private"
+    };
+    let live = deploy(&root, slug, &local, visibility)
+        .await
+        .map_err(invalid)?;
+    remember(&root, slug);
+    Ok(Json(json!({
+        "problems": [],
+        "url": live["url"],
+        "view": live["view"],
+        "visibility": visibility,
+        "warning": live["warning"],
+    })))
 }
 
 struct Migration {
@@ -409,9 +471,17 @@ async fn download_data(Json(input): Json<Value>) -> ApiResult {
 
 async fn apps() -> ApiResult {
     let account = remote::account().map_err(invalid)?;
-    let apps = remote::call(reqwest::Method::GET, "apps", Some(account), Value::Null)
+    let mut apps = remote::call(reqwest::Method::GET, "apps", Some(account), Value::Null)
         .await
         .map_err(invalid)?;
+    // Private apps open through the owner's link, so the list carries a fresh one for each.
+    for app in apps.as_array_mut().into_iter().flatten() {
+        if app["visibility"] == "private"
+            && let Some(slug) = app["slug"].as_str()
+        {
+            app["view"] = view(slug).await.map_or(Value::Null, Value::from);
+        }
+    }
     Ok(Json(json!({"apps":apps})))
 }
 
@@ -428,7 +498,12 @@ async fn unpublish(Json(input): Json<Value>) -> ApiResult {
     Ok(Json(json!({"ok":true})))
 }
 
-async fn deploy(root: &Path, slug: &str, migrations: &[Migration]) -> Result<Value> {
+async fn deploy(
+    root: &Path,
+    slug: &str,
+    migrations: &[Migration],
+    visibility: &str,
+) -> Result<Value> {
     let account = remote::account()?;
     let output = output(root)?;
     let server = worker(root, &output)?;
@@ -499,14 +574,14 @@ async fn deploy(root: &Path, slug: &str, migrations: &[Migration]) -> Result<Val
         reqwest::Method::POST,
         "apps/publish/finish",
         Some(account),
-        json!({"slug":slug,"jwt":token,"modules":server.modules,"assets":server.assets,"storage":server.storage,"migrations":migrations}),
+        json!({"slug":slug,"jwt":token,"modules":server.modules,"assets":server.assets,"storage":server.storage,"migrations":migrations,"visibility":visibility}),
     )
     .await?;
     let url = finished["url"]
         .as_str()
         .context("the Cryzo cloud did not return the app's address")?;
     // Something the app went live without, such as file storage, for the user to know about.
-    Ok(json!({"url":url,"warning":begun["warning"]}))
+    Ok(json!({"url":url,"view":finished["view"],"warning":begun["warning"]}))
 }
 
 /// The folder to publish: the build output, or the project itself when it is a plain site.

@@ -5,7 +5,19 @@
 import { v } from "convex/values"
 import { internal } from "../_generated/api"
 import { internalAction, type ActionCtx } from "../_generated/server"
-import { bucketName, managedSecret, manifestProblem, scriptName, secretProblem, slugProblem, STATIC_MODULE, type Manifest } from "../lib/apps"
+import {
+  bucketName,
+  GATE_MODULE,
+  gateModule,
+  managedSecret,
+  manifestProblem,
+  scriptName,
+  secretProblem,
+  slugProblem,
+  STATIC_MODULE,
+  viewLink,
+  type Manifest,
+} from "../lib/apps"
 
 const API = "https://api.cloudflare.com/client/v4"
 
@@ -95,14 +107,21 @@ export const finish = internalAction({
     routing,
     storage,
     migrations: v.array(v.object({ name: v.string(), hash: v.string() })),
+    visibility: v.union(v.literal("private"), v.literal("public")),
   },
-  handler: async (ctx, args): Promise<{ url: string }> => {
+  handler: async (ctx, args): Promise<{ url: string; view?: string }> => {
     const settings = config()
     const app = await ctx.runQuery(internal.apps.store.get, { user: args.user, slug: args.slug })
     if (!app?.database) throw new Error("Start publishing again; this app's upload was not found.")
     const hostname = `${args.slug}.${settings.domain}`
     const url = `https://${hostname}`
-    const modules = args.modules.length > 0 ? args.modules : [{ name: "index.js", content: STATIC_MODULE }]
+    const own = args.modules.length > 0 ? args.modules : [{ name: "index.js", content: STATIC_MODULE }]
+    const hidden = args.visibility === "private"
+    // A private app runs every request through the gate, which then routes it as the app's settings say.
+    const modules = hidden
+      ? [{ name: GATE_MODULE, content: gateModule({ slug: args.slug, main: args.modules[0]?.name, routing: args.routing }) }, ...own]
+      : own
+    const viewKey = hidden ? (app.viewKey ?? hex(32)) : app.viewKey
     const form = new FormData()
     form.append(
       "metadata",
@@ -112,7 +131,7 @@ export const finish = internalAction({
             main_module: modules[0]!.name,
             compatibility_date: "2026-11-01",
             compatibility_flags: ["nodejs_compat"],
-            assets: { jwt: args.jwt, config: args.routing },
+            assets: { jwt: args.jwt, config: hidden ? { ...args.routing, run_worker_first: true } : args.routing },
             bindings: [
               { type: "assets", name: "ASSETS" },
               { type: "d1", name: args.storage.database, id: app.database },
@@ -136,12 +155,17 @@ export const finish = internalAction({
       ...json({ environment: "production", hostname, service: app.script, zone_id: settings.zone }),
     })
     if (!app.secret) {
-      const bytes = crypto.getRandomValues(new Uint8Array(32))
       await cloudflare(`/workers/scripts/${app.script}/secrets`, {
         method: "PUT",
-        ...json({ name: "BETTER_AUTH_SECRET", text: Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(""), type: "secret_text" }),
+        ...json({ name: "BETTER_AUTH_SECRET", text: hex(32), type: "secret_text" }),
       })
     }
+    // Until this lands the gate turns everyone away, so a private app is never briefly open.
+    if (hidden)
+      await cloudflare(`/workers/scripts/${app.script}/secrets`, {
+        method: "PUT",
+        ...json({ name: "CRYZO_VIEW_KEY", text: viewKey, type: "secret_text" }),
+      })
     // The migrations now run on the live database the first time the new code serves a request.
     await ctx.runMutation(internal.apps.store.update, {
       user: args.user,
@@ -150,8 +174,24 @@ export const finish = internalAction({
       url,
       publishedAt: Date.now(),
       migrations: args.migrations,
+      visibility: args.visibility,
+      viewKey,
     })
-    return { url }
+    return hidden && viewKey ? { url, view: await viewLink(url, args.slug, viewKey) } : { url }
+  },
+})
+
+const hex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+
+/** The owner's way into one of their apps: a fresh private link, or the public address. */
+export const view = internalAction({
+  args: { user: v.string(), slug: v.string() },
+  handler: async (ctx, args): Promise<{ url: string; visibility: "private" | "public" }> => {
+    const app = await ctx.runQuery(internal.apps.store.get, { user: args.user, slug: args.slug })
+    if (!app?.url) throw new Error("This app isn't published.")
+    if (app.visibility === "private" && app.viewKey)
+      return { url: await viewLink(app.url, args.slug, app.viewKey), visibility: "private" }
+    return { url: app.url, visibility: "public" }
   },
 })
 

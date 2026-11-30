@@ -152,6 +152,10 @@ export default defineSchema({
     secret: v.boolean(),
     url: v.optional(v.string()),
     publishedAt: v.optional(v.number()),
+    // Private apps open only through the owner's link from Cryzo; apps from before this was added are public.
+    visibility: v.optional(v.union(v.literal("private"), v.literal("public"))),
+    // Signs a private app's links. It is also the app's CRYZO_VIEW_KEY secret, which its gate checks.
+    viewKey: v.optional(v.string()),
   })
     .index("by_slug", ["slug"])
     .index("by_user", ["user"]),
