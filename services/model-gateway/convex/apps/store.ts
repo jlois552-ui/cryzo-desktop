@@ -13,15 +13,20 @@ export const claim = internalMutation({
       .unique()
     if (existing && existing.user !== args.user) throw new Error("That address is taken. Choose another one.")
     if (existing) return existing
+    // FREE_APPS on the deployment overrides the plan's limit, as the owner does while Cryzo has one user.
+    const limit = Number(process.env.FREE_APPS ?? FREE_APPS)
     const owned = await ctx.db
       .query("cloudApps")
       .withIndex("by_user", (q) => q.eq("user", args.user))
-      .take(FREE_APPS)
+      .take(limit)
     // The code lets the desktop show the user's apps to unpublish one from, not just this text.
-    if (owned.length >= FREE_APPS)
+    if (owned.length >= limit)
       throw new ConvexError({
         code: "app_limit",
-        message: `The free plan includes ${FREE_APPS} published app. Unpublish ${owned[0].slug} to publish a different one.`,
+        message:
+          limit === 1
+            ? `The free plan includes 1 published app. Unpublish ${owned[0].slug} to publish a different one.`
+            : `The free plan includes ${limit} published apps. Unpublish one to publish a different one.`,
       })
     const id = await ctx.db.insert("cloudApps", { user: args.user, slug: args.slug, script: args.script, secret: false })
     return (await ctx.db.get(id))!

@@ -58,6 +58,19 @@ describe("published apps", () => {
     expect(await t.query(internal.apps.store.get, { user: "ben", slug: "notes" })).toBeNull()
   })
 
+  test("FREE_APPS raises how many apps one account can have live", async () => {
+    const t = convexTest(schema, modules)
+    process.env.FREE_APPS = "2"
+    try {
+      await t.mutation(internal.apps.store.claim, { user: "ana", slug: "notes", script: "app-notes" })
+      await t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" })
+      const refused = await t.mutation(internal.apps.store.claim, { user: "ana", slug: "blog", script: "app-blog" }).catch((error) => error)
+      expect(JSON.parse(refused.data).code).toBe("app_limit")
+    } finally {
+      delete process.env.FREE_APPS
+    }
+  })
+
   test("the free plan keeps one app live until it is unpublished", async () => {
     const t = convexTest(schema, modules)
     await t.mutation(internal.apps.store.claim, { user: "ana", slug: "notes", script: "app-notes" })
