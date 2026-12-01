@@ -35,6 +35,15 @@ describe("relay transport", () => {
     expect(await response.text()).toBe("hello")
   })
 
+  test("a request too large for one relay frame fails at once instead of waiting for an answer", async () => {
+    const { relay, sent } = engine()
+    const body = "x".repeat(6 * 1024 * 1024)
+    await expect(relay.fetch(new Request("https://cryzo.example/api/prompt", { method: "POST", body }))).rejects.toThrow(
+      "too large to send through remote control",
+    )
+    expect(sent).toEqual([])
+  })
+
   test("an engine error rejects the request", async () => {
     const { relay, deliver } = engine()
     const pending = relay.fetch(new Request("https://cryzo.example/api/x"))

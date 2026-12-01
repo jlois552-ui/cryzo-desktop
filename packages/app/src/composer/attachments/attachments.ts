@@ -28,7 +28,7 @@ export type ComposerAttachmentConfig = {
   readClipboardImage?: () => Promise<File | null>
   getPathForFile?: (file: File) => string
   onDragCancel?: (callback: () => void) => () => void
-  store?: (file: File) => Promise<{ id: string; url: string }>
+  store?: (blob: Blob) => Promise<{ id: string; url: string }>
 }
 
 export function createComposerAttachments(
@@ -74,7 +74,8 @@ export function createComposerAttachments(
   }
 
   const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
-    const blob = input.store ? await input.store(file) : await createBlobReference(file)
+    const bytes = await fitImage(file, mime)
+    const blob = input.store ? await input.store(bytes) : await createBlobReference(bytes)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
     // Native clipboard images arrive with a fresh timestamped filename on every paste, so identical
@@ -263,6 +264,35 @@ export function createComposerAttachments(
 }
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+
+// Models scale images down to about this many pixels on the long side, so sending more only costs time.
+const MAX_IMAGE_SIDE = 2048
+
+/**
+ * The image's bytes in memory, scaled down when it is larger than a model reads. A phone browser
+ * backs a picked photo with a temporary file that can vanish before the prompt is sent (the preview
+ * then breaks and sending fails with "Load failed"), and a full-size phone photo is several MB, too
+ * large to send through remote control. Animated GIFs and images that can't be decoded keep their bytes.
+ */
+async function fitImage(file: File, mime: string) {
+  const copy = async () => new Blob([await file.arrayBuffer()], { type: mime })
+  if (mime === "image/gif") return copy()
+  const bitmap = await createImageBitmap(file).catch(() => undefined)
+  if (!bitmap) return copy()
+  const scale = MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height)
+  if (scale >= 1) {
+    bitmap.close()
+    return copy()
+  }
+  const canvas = document.createElement("canvas")
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  const scaled = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, 0.88))
+  // A browser that can't write this format (Safari and WebP) hands back a PNG instead.
+  return scaled?.type === mime && scaled.size < file.size ? scaled : copy()
+}
 
 // The server rejects inline attachments above this size, so larger media takes the path route.
 const MAX_INLINE_BYTES = 20 * 1024 * 1024

@@ -12,6 +12,12 @@ type Frame = {
   cursor?: number
 }
 
+/**
+ * The largest request body that fits in one relay frame. The relay drops frames over 8 MB
+ * (services/remote-relay/src/route.ts), and the request would then wait out ANSWER_MS for nothing.
+ */
+const MAX_BODY = 7 * 1024 * 1024
+
 /** How long a request may wait for the computer to start answering. */
 const ANSWER_MS = 45_000
 
@@ -65,6 +71,8 @@ export class Relay {
     const id = this.next++
     const body =
       request.method === "GET" || request.method === "HEAD" ? "" : base64(new Uint8Array(await request.arrayBuffer()))
+    if (body.length > MAX_BODY)
+      throw new TypeError("This is too large to send through remote control. Attach fewer or smaller files and try again.")
     const url = new URL(request.url)
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined
     const stream = new ReadableStream<Uint8Array>({
