@@ -33,8 +33,10 @@ export function currentToolOutput(tool: SessionMessageAssistantTool) {
 /** Images a finished tool returned, such as a screenshot the user asked for, as data or web URLs. */
 export function currentToolImages(tool: SessionMessageAssistantTool) {
   if (tool.state.status !== "completed" || !tool.state.content) return undefined
+  // The client drops the data of screenshots the agent took for itself, leaving an empty `data:` address; those
+  // would show as broken images.
   const images = tool.state.content.flatMap((item) =>
-    item.type === "file" && item.mime.startsWith("image/") ? [item.uri] : [],
+    item.type === "file" && item.mime.startsWith("image/") && !item.uri.endsWith(";base64,") ? [item.uri] : [],
   )
 
   return images.length ? images : undefined

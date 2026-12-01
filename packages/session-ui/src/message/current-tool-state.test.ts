@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import { currentToolError, currentToolInput, currentToolMetadata, currentToolOutput } from "./current-tool-state"
+import { currentToolError, currentToolImages, currentToolInput, currentToolMetadata, currentToolOutput } from "./current-tool-state"
 
 const time = { created: 1 }
 
@@ -16,6 +16,26 @@ describe("current tool state", () => {
 
     expect(currentToolInput(tool)).toEqual({ path: "src/session.ts" })
     expect(currentToolMetadata(tool)).toEqual({})
+  })
+
+  test("leaves out images whose data the client dropped to save memory", () => {
+    const tool = {
+      type: "tool",
+      id: "tool_shot",
+      name: "page_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        content: [
+          { type: "text", text: "http://localhost:5173/" },
+          { type: "file", mime: "image/jpeg", uri: "data:image/jpeg;base64," },
+          { type: "file", mime: "image/png", uri: "data:image/png;base64,iVBORw0KGgo=" },
+        ],
+      },
+      time,
+    } satisfies SessionMessageAssistantTool
+
+    expect(currentToolImages(tool)).toEqual(["data:image/png;base64,iVBORw0KGgo="])
   })
 
   test("uses an empty input until streaming JSON is complete", () => {
