@@ -182,6 +182,13 @@ fn nvidia_variants_modalities_and_unknown_cost_remain_truthful() {
     let free = catalog.providers.iter().find(|p| p.id == "cryzo").unwrap();
     assert_eq!(free.models[0].id, "deepseek/deepseek-v4.1-flash-1017");
     assert!(free.models.len() >= 7);
+    // The gateway serves only chat completions, though OpenRouter's entries also offer others.
+    for model in &free.models {
+        assert_eq!(
+            catalog.native_api("cryzo", &model.id).unwrap().protocol,
+            "chat-completions"
+        );
+    }
     assert!(
         catalog
             .chat_endpoint("cryzo", cryzo_engine::free_tier::MODELS[0])

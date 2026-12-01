@@ -89,6 +89,9 @@ pub fn configure(catalog: &mut Catalog) {
         .cloned()
         .map(|mut model| {
             model.details["family"] = json!(model.id);
+            // The gateway serves only chat completions; OpenRouter's entries also list the
+            // responses and messages APIs, which the engine would otherwise prefer.
+            model.apis.retain(|api| api.protocol == "chat-completions");
             model
         })
         .collect();
