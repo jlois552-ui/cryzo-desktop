@@ -6,6 +6,7 @@ import { devicePage } from "./lib/device"
 import { availableModels, inferenceBody } from "./lib/models"
 
 const openrouter = "https://openrouter.ai/api/v1"
+const deepseek = "https://api.deepseek.com"
 const maxBody = 4_000_000
 
 const security = {
@@ -53,7 +54,10 @@ export const completions = httpAction(async (ctx, request) => {
     const user = await account(ctx, request)
     if (!user) return json({ error: "Sign in to Cryzo Free" }, 401)
     if (!process.env.OPENROUTER_API_KEY) return json({ error: "Free inference is not configured" }, 503)
-    const parsed = inferenceBody(await readBody(request))
+    const parsed = inferenceBody(await readBody(request), Boolean(process.env.DEEPSEEK_API_KEY))
+    const upstream = parsed.upstream === "deepseek"
+      ? { url: `${deepseek}/chat/completions`, key: process.env.DEEPSEEK_API_KEY }
+      : { url: `${openrouter}/chat/completions`, key: process.env.OPENROUTER_API_KEY }
     const quota = await ctx.runMutation(internal.quota.reserve, { user, step: parsed.step })
     const controller = new AbortController()
     const signal = AbortSignal.any([request.signal, controller.signal, AbortSignal.timeout(270000)])
@@ -67,9 +71,9 @@ export const completions = httpAction(async (ctx, request) => {
       settled = true
       await ctx.runMutation(internal.quota.finish, { user: user!, step: parsed.step, ...(retryAfter === undefined ? {} : { retryAfter }) })
     }
-    const response = await fetch(`${openrouter}/chat/completions`, {
+    const response = await fetch(upstream.url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, "Content-Type": "application/json", Accept: "text/event-stream", "X-Title": "Cryzo", "HTTP-Referer": process.env.SITE_URL ?? "" },
+      headers: { Authorization: `Bearer ${upstream.key}`, "Content-Type": "application/json", Accept: "text/event-stream", "X-Title": "Cryzo", "HTTP-Referer": process.env.SITE_URL ?? "" },
       body: JSON.stringify(parsed.body), signal: AbortSignal.any([signal, waiting.signal]), redirect: "error",
     }).catch(async () => { await finish(); return null }).finally(() => clearTimeout(firstResponse))
     if (!response && waiting.signal.aborted) return json({ error: "This free model is temporarily unavailable" }, 503)
@@ -78,6 +82,8 @@ export const completions = httpAction(async (ctx, request) => {
       const seconds = Number(response.headers.get("retry-after"))
       const wait = Number.isFinite(seconds) && seconds > 0 ? Math.min(3600, seconds) : 30
       await finish(response.status === 429 ? wait : undefined)
+      // The status alone, never the body: it tells the owner a key or balance problem from an outage.
+      console.error("Cryzo Free upstream refused", { upstream: parsed.upstream, status: response.status })
       if (response.status === 429) return json({ error: "free service busy; retry shortly" }, 429, { "Retry-After": String(wait) })
       return json({ error: "Cryzo Free is temporarily unavailable" }, 502)
     }

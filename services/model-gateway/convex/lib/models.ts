@@ -19,20 +19,28 @@ export function availableModels() {
   return modelIDs.map((id) => ({ id, object: "model", owned_by: "cryzo" }))
 }
 
-export function inferenceBody(input: unknown) {
+// DeepSeek V4.1 Flash, the default, runs on the owner's DeepSeek account, called directly so no middleman takes a
+// fee; DeepSeek's API names it `deepseek-flash`. Until that key is set it goes through OpenRouter like the rest.
+const direct = "deepseek/deepseek-v4.1-flash-1017"
+
+/** The upstream request for a Cryzo Free step; `deepseek` says the owner's DeepSeek key is set. */
+export function inferenceBody(input: unknown, deepseek = false) {
   if (!input || typeof input !== "object" || !("model" in input)) throw new Error("unsupported free model")
   const model = modelIDs.find((id) => id === input.model)
   if (!model) throw new Error("unsupported free model")
   if (!("messages" in input) || !Array.isArray(input.messages) || input.messages.length < 1 || input.messages.length > 512) throw new Error("invalid messages")
   if (!("cryzo_step_id" in input) || typeof input.cryzo_step_id !== "string" || !/^msg_[a-zA-Z0-9_-]{1,120}$/.test(input.cryzo_step_id)) throw new Error("invalid step")
+  const allowed = new Set(["tools", "tool_choice", "reasoning_effort", "reasoning"])
+  const pick = (keys: string[]) => Object.fromEntries(Object.entries(input).filter(([key]) => keys.includes(key) && allowed.has(key)))
+  if (deepseek && model === direct) {
+    const body: Record<string, unknown> = { model: "deepseek-flash", messages: input.messages, stream: true, stream_options: { include_usage: true }, max_tokens: 16384, ...pick(["tools", "tool_choice", "reasoning_effort"]) }
+    return { step: input.cryzo_step_id, body, upstream: "deepseek" as const }
+  }
   const models = route(model)
   const body: Record<string, unknown> = {
     model: models[0], models, messages: input.messages, stream: true, stream_options: { include_usage: true }, usage: { include: true }, max_tokens: 16384,
   }
   // Explicit allowlist: the client can't pick providers, other models or paid plugins.
-  const allowed = new Set(["tools", "tool_choice", "reasoning_effort", "reasoning"])
-  for (const [key, value] of Object.entries(input)) {
-    if (allowed.has(key)) body[key] = value
-  }
-  return { step: input.cryzo_step_id, body }
+  Object.assign(body, pick([...allowed]))
+  return { step: input.cryzo_step_id, body, upstream: "openrouter" as const }
 }

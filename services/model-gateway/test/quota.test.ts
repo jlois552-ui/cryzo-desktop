@@ -30,6 +30,17 @@ test("gateway pins each model and drops client routing and billing options", () 
   expect(() => inferenceBody({ model: "openai/gpt-6" })).toThrow("unsupported free model")
   expect(() => inferenceBody({ model: "openrouter/free" })).toThrow("unsupported free model")
 })
+test("with the owner's DeepSeek key, DeepSeek V4.1 Flash goes straight to DeepSeek's API", () => {
+  const messages = [{ role: "user", content: "hi" }]
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }]
+  const input = { model: modelIDs[0], messages, cryzo_step_id: "msg_x", tools, reasoning_effort: "high", reasoning: { effort: "high" }, provider: { order: ["paid"] } }
+  const direct = inferenceBody(input, true)
+  expect(direct.upstream).toBe("deepseek")
+  // DeepSeek's own name for V4.1 Flash 1017, and none of OpenRouter's routing or billing fields.
+  expect(direct.body).toEqual({ model: "deepseek-flash", messages, stream: true, stream_options: { include_usage: true }, max_tokens: 16384, tools, reasoning_effort: "high" })
+  expect(inferenceBody(input, false).upstream).toBe("openrouter")
+  expect(inferenceBody({ ...input, model: "z-ai/glm-5.3-flash" }, true).upstream).toBe("openrouter")
+})
 test("Nemotron tries OpenRouter's free variant first, then the paid one", () => {
   expect(route("nvidia/nemotron-3.5-lightning")).toEqual(["nvidia/nemotron-3.5-lightning:free", "nvidia/nemotron-3.5-lightning"])
   expect(route("recursive/flint-v1.0:free")).toEqual(["recursive/flint-v1.0:free"])
