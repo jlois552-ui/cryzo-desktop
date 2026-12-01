@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { clampView, detailScale, FIT_VIEW, maxScale, panBy, viewBox, wheelZoomFactor, zoomAt } from "./image-zoom"
+import { clampView, detailScale, FIT_VIEW, maxScale, panBy, pinchTo, viewBox, wheelZoomFactor, zoomAt } from "./image-zoom"
 
 // A 1000×500 image fitted into a 1000×600 viewport at half its natural size.
 const bounds = { width: 1000, height: 500, viewportWidth: 1000, viewportHeight: 600, maxScale: maxScale(0.5) }
@@ -27,6 +27,23 @@ describe("zoomAt", () => {
   test("pulls an anchor near the edge back so no empty space shows", () => {
     expect(zoomAt(FIT_VIEW, 2, { x: 500, y: 0 }, bounds)).toEqual({ scale: 2, x: -500, y: 0 })
     expect(zoomAt(FIT_VIEW, 1.1, { x: 500, y: 300 }, bounds)).toEqual({ scale: 1.1, x: -50, y: 0 })
+  })
+})
+
+describe("pinchTo", () => {
+  test("spreading two fingers zooms about the point between them", () => {
+    const from = [{ x: 200, y: -100 }, { x: 400, y: -100 }] as const
+    const to = [{ x: 100, y: -100 }, { x: 500, y: -100 }] as const
+
+    expect(pinchTo(FIT_VIEW, from, to, bounds)).toEqual(zoomAt(FIT_VIEW, 2, { x: 300, y: -100 }, bounds))
+  })
+
+  test("moving both fingers together pans the zoomed image with them", () => {
+    const start = { scale: 2, x: 0, y: 0 }
+    const from = [{ x: 0, y: 0 }, { x: 100, y: 0 }] as const
+    const to = [{ x: -50, y: 20 }, { x: 50, y: 20 }] as const
+
+    expect(pinchTo(start, from, to, bounds)).toEqual(panBy(start, { x: -50, y: 20 }, bounds))
   })
 })
 

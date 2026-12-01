@@ -121,6 +121,8 @@
     padding: 12px;
     overflow: hidden;
     user-select: none;
+    /* The preview handles pinch and pan itself, so a pinch zooms the image rather than the whole page. */
+    touch-action: none;
     /* A zoomed image fades out in the padding instead of being cut at the edge; a fitted one never reaches it. */
     mask-image:
       linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent),
@@ -129,7 +131,6 @@
 
     &[data-zoomed] {
       cursor: grab;
-      touch-action: pinch-zoom;
     }
 
     &[data-dragging] {

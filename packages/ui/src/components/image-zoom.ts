@@ -27,6 +27,31 @@ export function maxScale(fitRatio: number) {
   return Math.max(1, MAX_NATURAL_ZOOM / fitRatio)
 }
 
+/**
+ * Follows two fingers from where they touched down: their spread sets the zoom, and the image point that was
+ * between them stays between them as they move.
+ */
+export function pinchTo(
+  start: ZoomView,
+  from: readonly [ZoomPoint, ZoomPoint],
+  to: readonly [ZoomPoint, ZoomPoint],
+  bounds: ZoomBounds,
+): ZoomView {
+  const before = middle(from)
+  const after = middle(to)
+  const zoomed = zoomAt(start, (start.scale * spread(to)) / spread(from), before, bounds)
+
+  return panBy(zoomed, { x: after.x - before.x, y: after.y - before.y }, bounds)
+}
+
+const middle = (points: readonly [ZoomPoint, ZoomPoint]) => ({
+  x: (points[0].x + points[1].x) / 2,
+  y: (points[0].y + points[1].y) / 2,
+})
+
+const spread = (points: readonly [ZoomPoint, ZoomPoint]) =>
+  Math.max(1, Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y))
+
 /** Scales the view while the image point under `anchor` stays where it is on screen. */
 export function zoomAt(view: ZoomView, scale: number, anchor: ZoomPoint, bounds: ZoomBounds): ZoomView {
   const next = clamp(scale, 1, bounds.maxScale)

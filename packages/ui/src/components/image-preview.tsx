@@ -24,9 +24,11 @@ import {
   FIT_VIEW,
   maxScale,
   panBy,
+  pinchTo,
   viewBox,
   wheelZoomFactor,
   zoomAt,
+  type ZoomPoint,
   type ZoomView,
 } from "./image-zoom"
 
@@ -474,6 +476,35 @@ export function ImagePreview(props: ImagePreviewProps) {
     if (drag()?.id === event.pointerId) setDrag(undefined)
   }
 
+  // On a touch screen two fingers pinch the image about the point between them, as a trackpad pinch does,
+  // and one finger pans it once zoomed, as a mouse drag does.
+  const fingers = new Map<number, ZoomPoint>()
+  let pinch: { start: ZoomView; from: [ZoomPoint, ZoomPoint] } | undefined
+  const pair = () => [...fingers.values()].slice(0, 2) as [ZoomPoint, ZoomPoint]
+
+  const press = (event: PointerEvent) => {
+    if (event.pointerType !== "touch") return grab(event, viewport)
+    fingers.set(event.pointerId, point(event))
+    if (fingers.size !== 2) return grab(event, viewport)
+    viewport.setPointerCapture(event.pointerId)
+    setDrag(undefined)
+    pinch = { start: view(), from: pair() }
+  }
+
+  const move = (event: PointerEvent) => {
+    if (!fingers.has(event.pointerId)) return pan(event)
+    fingers.set(event.pointerId, point(event))
+    if (!pinch || fingers.size !== 2) return pan(event)
+    backdrop = false
+    follow(pinchTo(pinch.start, pinch.from, pair(), bounds()))
+  }
+
+  const letGo = (event: PointerEvent) => {
+    fingers.delete(event.pointerId)
+    if (fingers.size < 2) pinch = undefined
+    release(event)
+  }
+
   if (props.video) {
     const video = props.video
     makeEventListener(video, "pointerdown", (event: PointerEvent) => {
@@ -606,10 +637,10 @@ export function ImagePreview(props: ImagePreviewProps) {
           data-zoomed={view().scale > 1 ? "" : undefined}
           data-dragging={drag() ? "" : undefined}
           onDblClick={detail}
-          onPointerDown={(event) => grab(event, viewport)}
-          onPointerMove={pan}
-          onPointerUp={release}
-          onPointerCancel={release}
+          onPointerDown={press}
+          onPointerMove={move}
+          onPointerUp={letGo}
+          onPointerCancel={letGo}
         >
           <Show
             when={props.video}
