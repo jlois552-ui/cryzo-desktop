@@ -54,6 +54,7 @@ import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
 import { SessionLocationMissing } from "./location-missing"
 import { SessionPluginPills } from "./plugin-pills"
+import { browserPanel } from "@/shell/browser/panel"
 import type { MountedSession, SessionScreen } from "@opencode/plugin/gui"
 
 export function createActiveSessionRegion(input: {
@@ -418,6 +419,12 @@ export function ActiveSessionComposerRegion(props: {
   const server = useServerSDK()
   const language = useLanguage()
   const openRoute = useOpenSessionRoute()
+
+  // The browser pane shows this conversation's preview, not one another conversation's agent started.
+  createEffect(() => {
+    const directory = props.session.data.info()?.location.directory
+    if (directory) browserPanel.follow(directory)
+  })
 
   // Only the server's LocationNotFoundError for the session's own Location replaces the composer.
   const missing = createMemo(() => {

@@ -2,6 +2,7 @@ import { createEffect, createRoot, For, on, onCleanup, onMount, Show } from "sol
 import { createStore, produce } from "solid-js/store"
 import { resolveAddress } from "@opencode/gui-plugins/browser/address"
 import { bare, completes, highlight, recordable, remember, suggest, type Visit } from "@opencode/gui-plugins/browser/history"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -17,6 +18,15 @@ const inspectorWidth = 280
 
 type Tab = { id: string; url: string; title: string; loading?: boolean }
 
+// The engine reports a preview's folder as a filesystem path, which may differ in case, separators and the
+// Windows long-path prefix from the folder a conversation records.
+const folder = (path: string) =>
+  path
+    .replaceAll("\\", "/")
+    .replace(/^\/\/\?\//, "")
+    .replace(/\/+$/, "")
+    .toLowerCase()
+
 /** Whether the browser pane is open and in select mode; shared by the shell, its commands and the pane. */
 export const browserPanel = createRoot(() => {
   const [state, setState] = createStore({
@@ -24,13 +34,30 @@ export const browserPanel = createRoot(() => {
     selecting: false,
     /** An address another part of the app asked the pane to show, such as a preview; `at` repeats a request. */
     request: undefined as { url: string; at: number } | undefined,
+    /** The project folder of the conversation in view, whose previews the pane shows. */
+    directory: "",
   })
+  // The latest preview each project folder's agent started, by folder.
+  const previews = new Map<string, string>()
+  const show = (url: string) => setState({ open: true, request: { url, at: Date.now() } })
   return {
     open: () => state.open,
     toggle: () => setState("open", (open) => !open),
     close: () => setState({ open: false, selecting: false }),
     request: () => state.request,
-    openAt: (url: string) => setState({ open: true, request: { url, at: Date.now() } }),
+    openAt: show,
+    /** A preview an agent started opens only in its own conversation, never over the one being read. */
+    preview: (directory: string, url: string) => {
+      previews.set(folder(directory), url)
+      if (folder(directory) === state.directory) show(url)
+    },
+    /** Switching conversations brings the open pane to that conversation's preview, if it has one. */
+    follow: (directory: string) => {
+      if (folder(directory) === state.directory) return
+      setState("directory", folder(directory))
+      const url = previews.get(folder(directory))
+      if (url && state.open) show(url)
+    },
     selecting: () => state.selecting,
     toggleSelect: () => setState({ open: true, selecting: !state.selecting }),
     setSelecting: (selecting: boolean) => setState("selecting", selecting),
@@ -60,8 +87,10 @@ function Panel(props: { pane: BrowserPane }) {
     editing: false,
     typed: false,
     choice: -1,
-    /** A picture of the page shown in its place while the suggestions overlap it. */
+    /** A picture of the page shown in its place while the suggestions or a dialog overlap it. */
     still: undefined as string | undefined,
+    /** A dialog is open: the native page sits above the app, so it would cover the dialog. */
+    covered: false,
     batch: false,
     width: 520,
     selection: undefined as BrowserSelection | undefined,
@@ -184,7 +213,7 @@ function Panel(props: { pane: BrowserPane }) {
   const stopEditing = () => {
     setState({ editing: false, typed: false, choice: -1 })
     if (document.activeElement !== address) setState("input", active()?.url === "about:blank" ? "" : (active()?.url ?? ""))
-    if (!state.still) return
+    if (!state.still || state.covered) return
     setState("still", undefined)
     const tab = active()
     if (tab) void reveal(tab)
@@ -250,6 +279,30 @@ function Panel(props: { pane: BrowserPane }) {
   })
 
   createEffect(on(() => platform.webviewZoom?.(), () => void props.pane.bounds(bounds()), { defer: true }))
+
+  // Dialogs are drawn by the app, under the native page: while one is open, a still of the page takes its place.
+  const dialog = useDialog()
+  createEffect(
+    on(
+      () => !!dialog.active,
+      (open) => {
+        if (open) {
+          setState("covered", true)
+          return void props.pane.still().then((shot) => {
+            if (!state.covered) return
+            if (shot) setState("still", shot)
+            void props.pane.hide()
+          })
+        }
+        setState("covered", false)
+        if (state.editing) return
+        setState("still", undefined)
+        const tab = active()
+        if (tab) void reveal(tab)
+      },
+      { defer: true },
+    ),
+  )
 
   // A later request while the pane is open opens it in a tab.
   createEffect(
