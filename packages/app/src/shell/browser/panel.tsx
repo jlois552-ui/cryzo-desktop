@@ -18,15 +18,6 @@ const inspectorWidth = 280
 
 type Tab = { id: string; url: string; title: string; loading?: boolean }
 
-// The engine reports a preview's folder as a filesystem path, which may differ in case, separators and the
-// Windows long-path prefix from the folder a conversation records.
-const folder = (path: string) =>
-  path
-    .replaceAll("\\", "/")
-    .replace(/^\/\/\?\//, "")
-    .replace(/\/+$/, "")
-    .toLowerCase()
-
 /** Whether the browser pane is open and in select mode; shared by the shell, its commands and the pane. */
 export const browserPanel = createRoot(() => {
   const [state, setState] = createStore({
@@ -34,11 +25,12 @@ export const browserPanel = createRoot(() => {
     selecting: false,
     /** An address another part of the app asked the pane to show, such as a preview; `at` repeats a request. */
     request: undefined as { url: string; at: number } | undefined,
-    /** The project folder of the conversation in view, whose previews the pane shows. */
-    directory: "",
+    /** The conversation in view. The pane belongs to it, as Claude's preview does. */
+    session: "",
   })
-  // The latest preview each project folder's agent started, by folder.
-  const previews = new Map<string, string>()
+  // Conversations that had the pane open when the user left them, and the preview each one's agent last started.
+  const openIn = new Set<string>()
+  const previews = new Map<string, string | undefined>()
   const show = (url: string) => setState({ open: true, request: { url, at: Date.now() } })
   return {
     open: () => state.open,
@@ -46,17 +38,22 @@ export const browserPanel = createRoot(() => {
     close: () => setState({ open: false, selecting: false }),
     request: () => state.request,
     openAt: show,
-    /** A preview an agent started opens only in its own conversation, never over the one being read. */
-    preview: (directory: string, url: string) => {
-      previews.set(folder(directory), url)
-      if (folder(directory) === state.directory) show(url)
-    },
-    /** Switching conversations brings the open pane to that conversation's preview, if it has one. */
-    follow: (directory: string) => {
-      if (folder(directory) === state.directory) return
-      setState("directory", folder(directory))
-      const url = previews.get(folder(directory))
-      if (url && state.open) show(url)
+    /**
+     * Follows the conversation in view and its latest preview. Switching conversations restores the pane as that
+     * conversation left it; a preview its agent starts opens the pane there, never in another conversation.
+     */
+    follow: (session: string, preview: string | undefined) => {
+      if (session !== state.session) {
+        if (state.session && state.open) openIn.add(state.session)
+        if (state.session && !state.open) openIn.delete(state.session)
+        previews.set(session, preview)
+        setState({ session, open: openIn.has(session), selecting: false })
+        if (openIn.has(session) && preview) show(preview)
+        return
+      }
+      if (!preview || preview === previews.get(session)) return
+      previews.set(session, preview)
+      show(preview)
     },
     selecting: () => state.selecting,
     toggleSelect: () => setState({ open: true, selecting: !state.selecting }),

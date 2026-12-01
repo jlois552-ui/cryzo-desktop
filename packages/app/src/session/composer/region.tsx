@@ -55,6 +55,7 @@ import type { Region } from "@/runtime/plugin/panels"
 import { SessionLocationMissing } from "./location-missing"
 import { SessionPluginPills } from "./plugin-pills"
 import { browserPanel } from "@/shell/browser/panel"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import type { MountedSession, SessionScreen } from "@opencode/plugin/gui"
 
 export function createActiveSessionRegion(input: {
@@ -420,10 +421,11 @@ export function ActiveSessionComposerRegion(props: {
   const language = useLanguage()
   const openRoute = useOpenSessionRoute()
 
-  // The browser pane shows this conversation's preview, not one another conversation's agent started.
+  // The browser pane belongs to this conversation: it opens on the preview this conversation's agent started,
+  // as in ChatGPT Sites and Cursor, and never shows one another conversation started.
   createEffect(() => {
-    const directory = props.session.data.info()?.location.directory
-    if (directory) browserPanel.follow(directory)
+    const session = props.session.data.info()?.id
+    if (session) browserPanel.follow(session, latestPreview(props.session.history.messages()))
   })
 
   // Only the server's LocationNotFoundError for the session's own Location replaces the composer.
@@ -597,4 +599,15 @@ export function ActiveSessionComposerRegion(props: {
       }
     />
   )
+}
+
+/** The address of the dev server this conversation's agent last started with the preview tool. */
+function latestPreview(messages: readonly SessionMessageInfo[]) {
+  const tool = messages
+    .flatMap((message) => (message.type === "assistant" ? message.content : []))
+    .findLast((item) => item.type === "tool" && item.name === "preview" && item.state.status === "completed")
+  if (tool?.type !== "tool" || tool.state.status !== "completed") return
+  // The engine reports "The app is running at <url> and is shown in Cryzo's browser pane."
+  const text = tool.state.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ")
+  return /running at (https?:\/\/\S+)/.exec(text)?.[1]
 }
