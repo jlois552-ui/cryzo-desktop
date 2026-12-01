@@ -939,23 +939,31 @@ function ownRow(content: Extract<Content, { type: "tool" }>) {
 
 /**
  * A finished turn's groups with everything before its answer folded into one group. The answer is the
- * trailing text; a turn that ended without one folds every step. One step alone stays as it is.
+ * trailing text; a turn that ended without one folds every step. One step alone stays as it is. Steps
+ * with their own row (a question, the Publish card, a screenshot the user asked for) stay in view below
+ * the fold.
  */
 function foldTurn(groups: PartGroup[], items: { messageID: string; partID: string; content: Content }[]): PartGroup[] {
   const last = groups.at(-1)
   const answer = last?.type === "part" && items.find((item) => item.partID === last.ref.partID)?.content.type === "text"
   const steps = answer ? groups.slice(0, -1) : groups
+  const kept = steps.filter((group) => {
+    const content = group.type === "part" && items.find((item) => item.partID === group.ref.partID)?.content
+    return content && content.type === "tool" && ownRow(content)
+  })
+  const folded = steps.filter((group) => !kept.includes(group))
+  const tail = [...kept, ...(answer && last ? [last] : [])]
 
-  if (steps.length < 2 && !(steps.length === 1 && steps[0]!.type !== "part")) return groups
+  if (folded.length < 2 && !(folded.length === 1 && folded[0]!.type !== "part")) return [...folded, ...tail]
 
-  const refs = steps.flatMap((group) => (group.type === "part" ? [group.ref] : group.refs))
+  const refs = folded.flatMap((group) => (group.type === "part" ? [group.ref] : group.refs))
   const first = refs[0]
 
   if (!first) return groups
 
   const fold: PartGroup = { type: "context", key: `worked:${first.messageID}:${first.partID}`, refs, worked: true }
 
-  return answer && last ? [fold, last] : [fold]
+  return [fold, ...tail]
 }
 
 function groupContent(

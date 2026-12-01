@@ -242,10 +242,10 @@ test("reconciles a stale running tool when execution settles", async () => {
 test("omits inline tool-result file payloads from read and live tool results when asked", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const screenshot = `data:image/png;base64,${"A".repeat(4096)}`
-  const tool = (id: string, state: object) => ({
+  const tool = (id: string, state: object, name = "execute") => ({
     type: "tool",
     id,
-    name: "execute",
+    name,
     time: { created: 1, ran: 1 },
     state,
   })
@@ -271,6 +271,12 @@ test("omits inline tool-result file payloads from read and live tool results whe
                 ],
               }),
               tool("call_live", { status: "running", input: {}, metadata: {} }),
+              tool(
+                "call_shown",
+                { status: "completed", input: {}, content: [{ type: "file", uri: screenshot, mime: "image/png" }] },
+                "desktop_screenshot",
+              ),
+              tool("call_shown_live", { status: "running", input: {}, metadata: {} }, "desktop_screenshot"),
             ],
           },
         ],
@@ -308,7 +314,20 @@ test("omits inline tool-result file payloads from read and live tool results whe
       },
     }
     listeners.forEach((listener) => listener({ name: success.type, details: success }))
+    const shown: OpenCodeEvent = {
+      ...success,
+      id: "evt_shown",
+      durable: { aggregateID: "ses_refresh", seq: 2, version: 2 },
+      data: { ...success.data, id: "call_shown_live" },
+    }
+    listeners.forEach((listener) => listener({ name: shown.type, details: shown }))
 
+    // Screenshots the user asked for are kept, since showing them is the point.
+    const [, , kept, keptLive] = setup.data.session.message.get("ses_refresh", "msg_assistant")!.content as {
+      state: { content: { uri: string }[] }
+    }[]
+    expect(kept.state.content[0].uri).toBe(screenshot)
+    expect(keptLive.state.content[0].uri).toBe(screenshot)
     expect(setup.data.session.message.get("ses_refresh", "msg_assistant")).toMatchObject({
       content: [
         {
@@ -323,6 +342,8 @@ test("omits inline tool-result file payloads from read and live tool results whe
         {
           state: { status: "completed", content: [{ type: "file", uri: "data:image/png;base64,", mime: "image/png" }] },
         },
+        { state: { status: "completed", content: [{ type: "file", uri: screenshot }] } },
+        { state: { status: "completed", content: [{ type: "file", uri: screenshot }] } },
       ],
     })
   } finally {

@@ -663,6 +663,46 @@ describe("current session timeline rows", () => {
     expect(rows({ type: "busy" }).length).toBeGreaterThan(3)
   })
 
+  test("a folded turn keeps a screenshot the user asked for in view", () => {
+    const step = (id: string, content: SessionMessageAssistant["content"]) =>
+      ({
+        id,
+        type: "assistant",
+        agent: "build",
+        model: { id: "model", providerID: "provider" },
+        content,
+        time: { created: 2, completed: 3 },
+      }) satisfies SessionMessageInfo
+
+    const source = [
+      { id: "msg_user", type: "user", text: "send me a screenshot", time: { created: 1 } },
+      step("msg_a1", [{ type: "text", text: "Checking." }, storyTool("tool_read", "read", "completed", {})]),
+      step("msg_a2", [storyTool("tool_shot", "desktop_screenshot", "completed", {})]),
+      step("msg_a3", [{ type: "text", text: "Here it is." }]),
+    ] satisfies SessionMessageInfo[]
+
+    expect(
+      Timeline.constructSessionMessageRows(
+        source,
+        false,
+        { type: "idle" },
+        undefined,
+        false,
+        false,
+        undefined,
+        timelinePresets[2].value,
+        [],
+        false,
+        true,
+      ).rows.map(TimelineRow.key),
+    ).toEqual([
+      "user-message:msg_user",
+      "assistant-part:context:worked:msg_a1:msg_a1:text:0",
+      "assistant-part:part:part:msg_a2:tool_shot",
+      "assistant-part:part:part:msg_a3:msg_a3:text:0",
+    ])
+  })
+
   test.each([
     ["grouped", "assistant-part:context:context:msg_a1:msg_a1:text:0"],
     ["hidden", "assistant-part:context:context:msg_a1:tool_read"],

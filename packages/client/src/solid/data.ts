@@ -184,12 +184,15 @@ function omitMessageFileData(message: SessionMessageInfo): SessionMessageInfo {
   return {
     ...message,
     content: message.content.map((part) =>
-      part.type === "tool" && "content" in part.state && part.state.content
+      part.type === "tool" && !SHOWN.has(part.name) && "content" in part.state && part.state.content
         ? { ...part, state: { ...part.state, content: omitFileData(part.state.content) } }
         : part,
     ),
   }
 }
+
+// Screenshots the user asked for keep their image, since the chat exists to show it to them.
+const SHOWN = new Set(["desktop_screenshot"])
 
 function formRequestOptions(sessionID: string, ref?: LocationRef) {
   if (sessionID !== "global" || !ref) return undefined
@@ -1051,7 +1054,10 @@ export function createData(config: CreateDataInput) {
             status: "completed",
             input: tool.state.input,
             metadata: event.data.metadata,
-            content: config.omitToolFileData ? omitFileData(event.data.content) : [...event.data.content],
+            content:
+              config.omitToolFileData && !SHOWN.has(tool.name)
+                ? omitFileData(event.data.content)
+                : [...event.data.content],
           }
           tool.executed = event.data.executed || tool.executed === true
           if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
