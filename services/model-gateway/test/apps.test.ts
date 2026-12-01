@@ -61,7 +61,13 @@ describe("published apps", () => {
   test("the free plan keeps one app live until it is unpublished", async () => {
     const t = convexTest(schema, modules)
     await t.mutation(internal.apps.store.claim, { user: "ana", slug: "notes", script: "app-notes" })
-    await expect(t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" })).rejects.toThrow("Unpublish notes")
+    const refused = await t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" }).catch((error) => error)
+    // The code lets the desktop show the app list to unpublish from instead of a bare error.
+    // convex-test hands back the serialized data that runMutation and runAction parse.
+    expect(JSON.parse(refused.data)).toEqual({
+      code: "app_limit",
+      message: "The free plan includes 1 published app. Unpublish notes to publish a different one.",
+    })
     await t.mutation(internal.apps.store.remove, { user: "ana", slug: "notes" })
     await t.mutation(internal.apps.store.claim, { user: "ana", slug: "shop", script: "app-shop" })
     expect(await t.query(internal.apps.store.list, { user: "ana" })).toEqual([{ slug: "shop", url: null, publishedAt: null, visibility: "public" }])

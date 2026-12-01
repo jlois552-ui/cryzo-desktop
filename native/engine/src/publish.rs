@@ -272,7 +272,10 @@ pub async fn prepare(root: &Path) -> Result<Value> {
             "next": format!("{why} The chat now shows a Publish card; tell them to click it. You can't publish this yourself."),
         }));
     }
-    let published = deploy(root, &slug, &local, "private").await?;
+    let published = match deploy(root, &slug, &local, "private").await {
+        Ok(published) => published,
+        Err(error) => return slot_taken(&error, &slug).ok_or(error),
+    };
     remember(root, &slug);
     Ok(json!({
         "published": true,
@@ -281,6 +284,18 @@ pub async fn prepare(root: &Path) -> Result<Value> {
         "url": published["url"],
         "warning": published["warning"],
         "next": "The app is live privately: only the user can open it, with the Open button on the card now in the chat, on this computer or their phone. Anyone else who visits the address is turned away. Tell them it's published privately and that they can make it public from the card. Don't offer the address as a way to open it.",
+    }))
+}
+
+/// When the plan's published-app slot holds another app, the chat gets the Publish card instead of
+/// an error: its dialog lists the user's apps, and unpublishing one stays the user's click.
+fn slot_taken(error: &anyhow::Error, slug: &str) -> Option<Value> {
+    let refused = error.downcast_ref::<remote::Refused>()?;
+    (refused.code.as_deref() == Some("app_limit")).then(|| json!({
+        "ready": true,
+        "slug": slug,
+        "url": null,
+        "next": format!("{} The chat now shows a Publish card. Tell the user to click Publish on it, unpublish the other app under Your published apps (that deletes it and its data), then publish this one from there. You can't unpublish apps yourself.", refused.message),
     }))
 }
 
@@ -812,6 +827,23 @@ fn secret(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_plan_leaves_a_card_to_unpublish_from() {
+        let limit = |code: Option<&str>| {
+            anyhow::Error::from(remote::Refused {
+                message: "The free plan includes 1 published app. Unpublish notes to publish a different one.".into(),
+                code: code.map(String::from),
+            })
+            .context("publishing")
+        };
+        let card = slot_taken(&limit(Some("app_limit")), "site").unwrap();
+        assert_eq!(card["ready"], true);
+        assert_eq!(card["slug"], "site");
+        assert!(card["next"].as_str().unwrap().contains("Unpublish notes"));
+        assert!(slot_taken(&limit(None), "site").is_none());
+        assert!(slot_taken(&anyhow::anyhow!("network down"), "site").is_none());
+    }
 
     #[test]
     fn env_files_keys_and_source_maps_block_publishing() {

@@ -1,5 +1,5 @@
 // Published app records. The HTTP layer resolves the user; cloudflare.ts deploys.
-import { v } from "convex/values"
+import { ConvexError, v } from "convex/values"
 import { internalMutation, internalQuery } from "../_generated/server"
 import { FREE_APPS } from "../lib/apps"
 
@@ -17,8 +17,12 @@ export const claim = internalMutation({
       .query("cloudApps")
       .withIndex("by_user", (q) => q.eq("user", args.user))
       .take(FREE_APPS)
+    // The code lets the desktop show the user's apps to unpublish one from, not just this text.
     if (owned.length >= FREE_APPS)
-      throw new Error(`The free plan includes ${FREE_APPS} published app. Unpublish ${owned[0].slug} to publish a different one.`)
+      throw new ConvexError({
+        code: "app_limit",
+        message: `The free plan includes ${FREE_APPS} published app. Unpublish ${owned[0].slug} to publish a different one.`,
+      })
     const id = await ctx.db.insert("cloudApps", { user: args.user, slug: args.slug, script: args.script, secret: false })
     return (await ctx.db.get(id))!
   },

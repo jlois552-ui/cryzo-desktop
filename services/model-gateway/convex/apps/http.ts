@@ -1,5 +1,6 @@
 // Publishing HTTP API for the desktop engine, with the user's Better Auth bearer token.
 import type { HttpRouter } from "convex/server"
+import { ConvexError } from "convex/values"
 import { internal } from "../_generated/api"
 import { httpAction, type ActionCtx } from "../_generated/server"
 import { account } from "../gateway"
@@ -20,6 +21,7 @@ function route(handler: (ctx: ActionCtx, user: string, input: Record<string, unk
     try {
       return reply({ data: (await handler(ctx, user, input)) ?? null })
     } catch (error) {
+      if (error instanceof ConvexError) return reply({ error: error.data.message, code: error.data.code }, 400)
       const message = error instanceof Error ? error.message : "Request failed."
       return reply({ error: message.replace(/^\[.*?\]\s*/, "").replace(/^Uncaught Error:\s*/, "").split("\n")[0] }, 400)
     }

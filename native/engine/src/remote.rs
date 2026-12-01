@@ -561,15 +561,32 @@ pub(crate) async fn call(
     let status = response.status();
     let value: Value = response.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        bail!(
-            "{}",
-            value["error"]
+        return Err(Refused {
+            message: value["error"]
                 .as_str()
                 .unwrap_or("The Cryzo cloud refused the request.")
-        );
+                .to_string(),
+            code: value["code"].as_str().map(String::from),
+        }
+        .into());
     }
     Ok(value["data"].clone())
 }
+
+/// The gateway's refusal, with its code when it gives one so a caller can handle that case.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub message: String,
+    pub code: Option<String>,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 #[cfg(test)]
 mod tests {
