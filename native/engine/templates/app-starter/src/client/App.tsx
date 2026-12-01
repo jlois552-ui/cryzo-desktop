@@ -7,7 +7,9 @@ export function App() {
     <main className="min-h-screen bg-stone-50 px-4 py-12 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
       <div className="mx-auto flex max-w-md flex-col gap-6">
         <h1 className="text-2xl font-semibold tracking-tight">My app</h1>
-        {session.isPending ? (
+        {location.pathname === "/reset-password" ? (
+          <ResetPassword />
+        ) : session.isPending ? (
           <p className="text-sm text-stone-500">Loading…</p>
         ) : session.data ? (
           <Notes email={session.data.user.email} />
@@ -19,10 +21,26 @@ export function App() {
   )
 }
 
+type Options = { cryzo: boolean; google: boolean }
+
 function SignIn() {
-  const [mode, setMode] = useState<"in" | "up">("in")
+  const [mode, setMode] = useState<"in" | "up" | "forgot">("in")
   const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
   const [busy, setBusy] = useState(false)
+  const [options, setOptions] = useState<Options>({ cryzo: false, google: false })
+
+  useEffect(() => {
+    void fetch("/api/sign-in-options")
+      .then((response) => (response.ok ? response.json() : { cryzo: false, google: false }))
+      .then(setOptions)
+  }, [])
+
+  const switchTo = (next: typeof mode) => {
+    setMode(next)
+    setError("")
+    setNotice("")
+  }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -31,30 +49,109 @@ function SignIn() {
     const password = String(form.get("password"))
     setBusy(true)
     setError("")
+    setNotice("")
+    if (mode === "forgot") {
+      const result = await authClient.requestPasswordReset({ email, redirectTo: "/reset-password" })
+      setBusy(false)
+      if (result.error) return setError(result.error.message ?? "That didn't work. Try again.")
+      return setNotice("If that address has an account, we've emailed it a link to reset the password.")
+    }
     const result =
       mode === "up"
         ? await authClient.signUp.email({ email, password, name: String(form.get("name")) })
         : await authClient.signIn.email({ email, password })
     setBusy(false)
+    // A new account confirms its email address first when the app can send email.
+    if (mode === "up" && result.data && !result.data.token) return setNotice("Check your email for a link to confirm your address.")
+    if (result.error?.code === "EMAIL_NOT_VERIFIED") return setNotice("Confirm your email address first. We've sent you a new link.")
     if (result.error) setError(result.error.message ?? "That didn't work. Try again.")
   }
 
+  const social = (provider: "cryzo" | "google") => void authClient.signIn.social({ provider, callbackURL: "/" })
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
+      <h2 className="font-medium">{mode === "up" ? "Create an account" : mode === "forgot" ? "Reset your password" : "Sign in"}</h2>
+      {mode !== "forgot" && options.cryzo && (
+        <button type="button" onClick={() => social("cryzo")} className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white dark:bg-stone-100 dark:text-stone-900">
+          Sign in with Cryzo
+        </button>
+      )}
+      {mode !== "forgot" && options.google && (
+        <button type="button" onClick={() => social("google")} className="rounded-lg border border-stone-300 px-4 py-2 text-sm font-medium dark:border-stone-700">
+          Continue with Google
+        </button>
+      )}
+      {mode !== "forgot" && (options.cryzo || options.google) && <p className="text-center text-xs text-stone-500">or use your email</p>}
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        {mode === "up" && <Field name="name" label="Name" autoComplete="name" />}
+        <Field name="email" label="Email" type="email" autoComplete="email" />
+        {mode !== "forgot" && (
+          <Field name="password" label="Password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} minLength={8} />
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="text-sm text-stone-600 dark:text-stone-300">
+            {notice}
+          </p>
+        )}
+        <button disabled={busy} className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-stone-100 dark:text-stone-900">
+          {busy ? "One moment…" : mode === "up" ? "Create account" : mode === "forgot" ? "Email me a link" : "Sign in"}
+        </button>
+      </form>
+      {mode === "in" && (
+        <button type="button" onClick={() => switchTo("forgot")} className="text-sm text-stone-500 hover:underline">
+          Forgot your password?
+        </button>
+      )}
+      <button type="button" onClick={() => switchTo(mode === "in" ? "up" : "in")} className="text-sm text-stone-500 hover:underline">
+        {mode === "in" ? "New here? Create an account" : "Back to sign in"}
+      </button>
+    </div>
+  )
+}
+
+// The page the password reset email links to.
+function ResetPassword() {
+  const token = new URLSearchParams(location.search).get("token")
+  const [error, setError] = useState(token ? "" : "This link has expired. Ask for a new one from the sign-in screen.")
+  const [done, setDone] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setBusy(true)
+    const result = await authClient.resetPassword({ newPassword: String(new FormData(event.currentTarget).get("password")), token: token ?? "" })
+    setBusy(false)
+    if (result.error) return setError(result.error.message ?? "This link has expired. Ask for a new one from the sign-in screen.")
+    setDone(true)
+  }
+
+  if (done)
+    return (
+      <div className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
+        <p className="text-sm">Your password is changed.</p>
+        <a href="/" className="text-sm font-medium hover:underline">
+          Sign in
+        </a>
+      </div>
+    )
+
   return (
     <form onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
-      <h2 className="font-medium">{mode === "up" ? "Create an account" : "Sign in"}</h2>
-      {mode === "up" && <Field name="name" label="Name" autoComplete="name" />}
-      <Field name="email" label="Email" type="email" autoComplete="email" />
-      <Field name="password" label="Password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} minLength={8} />
+      <h2 className="font-medium">Choose a new password</h2>
+      <Field name="password" label="New password" type="password" autoComplete="new-password" minLength={8} />
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}
         </p>
       )}
-      <button disabled={busy} className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-stone-100 dark:text-stone-900">
-        {busy ? "One moment…" : mode === "up" ? "Create account" : "Sign in"}
-      </button>
-      <button type="button" onClick={() => setMode(mode === "up" ? "in" : "up")} className="text-sm text-stone-500 hover:underline">
-        {mode === "up" ? "Have an account? Sign in" : "New here? Create an account"}
+      <button disabled={busy || !token} className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-stone-100 dark:text-stone-900">
+        {busy ? "One moment…" : "Save password"}
       </button>
     </form>
   )

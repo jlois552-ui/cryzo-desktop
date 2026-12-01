@@ -1,5 +1,5 @@
 import { Hono } from "hono"
-import { auth } from "./auth"
+import { auth, signInOptions } from "./auth"
 import { database } from "./db"
 import { migrate } from "./migrate"
 
@@ -11,6 +11,7 @@ app.use(async (c, next) => {
 })
 
 app.on(["GET", "POST"], "/auth/*", (c) => auth(c.env, c.req.raw).handler(c.req.raw))
+app.get("/sign-in-options", (c) => c.json(signInOptions(c.env)))
 
 // Example: each signed-in user's own notes. Replace it with the app's real routes.
 app.get("/notes", async (c) => {

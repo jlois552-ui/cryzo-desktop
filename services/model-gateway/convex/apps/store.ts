@@ -45,6 +45,7 @@ export const update = internalMutation({
     publishedAt: v.optional(v.number()),
     visibility: v.optional(v.union(v.literal("private"), v.literal("public"))),
     viewKey: v.optional(v.string()),
+    signinHash: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db
@@ -91,6 +92,59 @@ export const remove = internalMutation({
       .query("cloudApps")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .unique()
-    if (row && row.user === args.user) await ctx.db.delete(row._id)
+    if (!row || row.user !== args.user) return
+    await ctx.db.delete(row._id)
+    const domains = await ctx.db
+      .query("appDomains")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .take(50)
+    for (const domain of domains) await ctx.db.delete(domain._id)
+  },
+})
+
+export const domains = internalQuery({
+  args: { slug: v.string() },
+  handler: (ctx, args) =>
+    ctx.db
+      .query("appDomains")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .take(50),
+})
+
+export const domain = internalQuery({
+  args: { hostname: v.string() },
+  handler: (ctx, args) =>
+    ctx.db
+      .query("appDomains")
+      .withIndex("by_hostname", (q) => q.eq("hostname", args.hostname))
+      .unique(),
+})
+
+export const addDomain = internalMutation({
+  args: { user: v.string(), slug: v.string(), hostname: v.string(), hostnameId: v.string(), routeId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await ctx.db.insert("appDomains", { ...args, active: false })
+  },
+})
+
+export const setDomain = internalMutation({
+  args: { hostname: v.string(), active: v.boolean() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("appDomains")
+      .withIndex("by_hostname", (q) => q.eq("hostname", args.hostname))
+      .unique()
+    if (row) await ctx.db.patch(row._id, { active: args.active })
+  },
+})
+
+export const removeDomain = internalMutation({
+  args: { hostname: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("appDomains")
+      .withIndex("by_hostname", (q) => q.eq("hostname", args.hostname))
+      .unique()
+    if (row) await ctx.db.delete(row._id)
   },
 })

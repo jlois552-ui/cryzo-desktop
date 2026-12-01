@@ -4,6 +4,7 @@ import { ConvexError } from "convex/values"
 import { internal } from "../_generated/api"
 import { httpAction, type ActionCtx } from "../_generated/server"
 import { account } from "../gateway"
+import { authorize, decide, token, userinfo } from "./signin"
 import { readAssetRouting, readMigrations, readModules, readStorage, readVisibility } from "../lib/apps"
 
 const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
@@ -31,6 +32,11 @@ function route(handler: (ctx: ActionCtx, user: string, input: Record<string, unk
 const text = (value: unknown) => (typeof value === "string" ? value : "")
 
 export function appRoutes(http: HttpRouter) {
+  // Sign in with Cryzo, for visitors of published apps.
+  http.route({ path: "/apps/authorize", method: "GET", handler: authorize })
+  http.route({ path: "/apps/authorize", method: "POST", handler: decide })
+  http.route({ path: "/apps/token", method: "POST", handler: token })
+  http.route({ path: "/apps/userinfo", method: "GET", handler: userinfo })
   http.route({ path: "/apps", method: "GET", handler: route((ctx, user) => ctx.runQuery(internal.apps.store.list, { user })) })
   http.route({
     path: "/apps/publish/begin",
@@ -92,6 +98,25 @@ export function appRoutes(http: HttpRouter) {
     method: "POST",
     handler: route((ctx, user, input) =>
       ctx.runAction(internal.apps.cloudflare.deleteSecret, { user, slug: text(input.slug), name: text(input.name) }),
+    ),
+  })
+  http.route({
+    path: "/apps/domains",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runAction(internal.apps.cloudflare.domains, { user, slug: text(input.slug) })),
+  })
+  http.route({
+    path: "/apps/domains/add",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.addDomain, { user, slug: text(input.slug), hostname: text(input.hostname) }),
+    ),
+  })
+  http.route({
+    path: "/apps/domains/remove",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.removeDomain, { user, slug: text(input.slug), hostname: text(input.hostname) }),
     ),
   })
   http.route({

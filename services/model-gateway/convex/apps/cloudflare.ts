@@ -9,7 +9,9 @@ import {
   bucketName,
   GATE_MODULE,
   gateModule,
+  hostnameProblem,
   managedSecret,
+  MAX_DOMAINS,
   manifestProblem,
   scriptName,
   secretProblem,
@@ -18,6 +20,7 @@ import {
   viewLink,
   type Manifest,
 } from "../lib/apps"
+import { sha256 } from "../lib/signin"
 
 const API = "https://api.cloudflare.com/client/v4"
 
@@ -30,9 +33,10 @@ function config() {
   return { account, token, zone, domain }
 }
 
+/** Calls Cloudflare's API: zone paths as they are, everything else under the account. */
 async function cloudflare(path: string, init: RequestInit = {}) {
   const settings = config()
-  const response = await fetch(`${API}/accounts/${settings.account}${path}`, {
+  const response = await fetch(path.startsWith("/zones/") ? `${API}${path}` : `${API}/accounts/${settings.account}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${settings.token}`, ...init.headers },
     signal: AbortSignal.timeout(60_000),
@@ -122,6 +126,8 @@ export const finish = internalAction({
       ? [{ name: GATE_MODULE, content: gateModule({ slug: args.slug, main: args.modules[0]?.name, routing: args.routing }) }, ...own]
       : own
     const viewKey = hidden ? (app.viewKey ?? hex(32)) : app.viewKey
+    // Set once Cloudflare Email Sending is set up for this domain; until then apps can't send email.
+    const sender = process.env.APP_EMAIL_FROM?.trim()
     const form = new FormData()
     form.append(
       "metadata",
@@ -137,6 +143,16 @@ export const finish = internalAction({
               { type: "d1", name: args.storage.database, id: app.database },
               ...(app.bucket && args.storage.files ? [{ type: "r2_bucket", name: args.storage.files, bucket_name: app.bucket }] : []),
               { type: "plain_text", name: "APP_URL", text: url },
+              // Sign in with Cryzo: the app is a client of Cryzo's sign-in, and its address is the client ID.
+              { type: "plain_text", name: "CRYZO_AUTH_URL", text: process.env.SITE_URL! },
+              { type: "plain_text", name: "CRYZO_CLIENT_ID", text: args.slug },
+              // Password reset and address confirmation emails, from the one sender address set on the gateway.
+              ...(sender
+                ? [
+                    { type: "send_email", name: "EMAIL", allowed_sender_addresses: [sender] },
+                    { type: "plain_text", name: "EMAIL_FROM", text: sender },
+                  ]
+                : []),
             ],
             // Secrets are set once below and must survive every later deploy.
             keep_bindings: ["secret_text"],
@@ -160,6 +176,12 @@ export const finish = internalAction({
         ...json({ name: "BETTER_AUTH_SECRET", text: hex(32), type: "secret_text" }),
       })
     }
+    const signin = app.signinHash ? undefined : hex(32)
+    if (signin)
+      await cloudflare(`/workers/scripts/${app.script}/secrets`, {
+        method: "PUT",
+        ...json({ name: "CRYZO_CLIENT_SECRET", text: signin, type: "secret_text" }),
+      })
     // Until this lands the gate turns everyone away, so a private app is never briefly open.
     if (hidden)
       await cloudflare(`/workers/scripts/${app.script}/secrets`, {
@@ -176,6 +198,7 @@ export const finish = internalAction({
       migrations: args.migrations,
       visibility: args.visibility,
       viewKey,
+      ...(signin && { signinHash: await sha256(signin) }),
     })
     return hidden && viewKey ? { url, view: await viewLink(url, args.slug, viewKey) } : { url }
   },
@@ -201,7 +224,8 @@ export const unpublish = internalAction({
   handler: async (ctx, args): Promise<void> => {
     const app = await ctx.runQuery(internal.apps.store.get, { user: args.user, slug: args.slug })
     if (!app) return
-    // `force` also removes the app's custom domain.
+    for (const domain of await ctx.runQuery(internal.apps.store.domains, { slug: args.slug })) await detach(domain)
+    // `force` also removes the app's address on the app domain.
     await cloudflare(`/workers/scripts/${app.script}?force=true`, { method: "DELETE" })
     if (app.database) await cloudflare(`/d1/database/${app.database}`, { method: "DELETE" })
     if (app.bucket) await deleteBucket(app.bucket)
@@ -304,5 +328,131 @@ export const exportData = internalAction({
       await new Promise((resolve) => setTimeout(resolve, 1000))
     }
     throw new Error("Exporting the data took too long. Try again.")
+  },
+})
+
+// The user's own domains, like ChatGPT Sites' "Add domain": Cloudflare for SaaS issues the
+// certificate once the domain points here, and a Worker route sends its requests to the app.
+
+/** Where users point their domain. It is the zone's fallback origin; see `setupDomains`. */
+const target = () => process.env.APP_DOMAIN_TARGET?.trim() || `domains.${config().domain}`
+
+type CustomHostname = {
+  status?: string
+  verification_errors?: string[]
+  ownership_verification?: { name?: string; value?: string }
+  ssl?: { status?: string; validation_errors?: { message?: string }[] }
+}
+
+type Domain = ReturnType<typeof describe>
+
+/** A domain as the desktop shows it: whether it works yet, and the DNS records it needs. */
+function describe(hostname: string, result: CustomHostname) {
+  const active = result.status === "active" && result.ssl?.status === "active"
+  return {
+    hostname,
+    status: active ? ("active" as const) : ("pending" as const),
+    records: [
+      { type: "CNAME", name: hostname, value: target() },
+      ...(result.ownership_verification?.name && result.ownership_verification.value && !active
+        ? [{ type: "TXT", name: result.ownership_verification.name, value: result.ownership_verification.value }]
+        : []),
+    ],
+    problems: [
+      ...(result.verification_errors ?? []),
+      ...(result.ssl?.validation_errors ?? []).flatMap((error) => (error.message ? [error.message] : [])),
+    ],
+  }
+}
+
+export const addDomain = internalAction({
+  args: { user: v.string(), slug: v.string(), hostname: v.string() },
+  handler: async (ctx, args): Promise<Domain> => {
+    const settings = config()
+    const hostname = args.hostname.trim().toLowerCase().replace(/\.$/, "")
+    const problem = hostnameProblem(hostname, settings.domain)
+    if (problem) throw new Error(problem)
+    const app = await published(ctx, args.user, args.slug)
+    const taken = await ctx.runQuery(internal.apps.store.domain, { hostname })
+    if (taken) throw new Error(taken.slug === args.slug ? `${hostname} is already added.` : `${hostname} is used by another app.`)
+    if ((await ctx.runQuery(internal.apps.store.domains, { slug: args.slug })).length >= MAX_DOMAINS)
+      throw new Error(`An app can have up to ${MAX_DOMAINS} domains. Remove one first.`)
+    const created = (await cloudflare(`/zones/${settings.zone}/custom_hostnames`, {
+      method: "POST",
+      ...json({ hostname, ssl: { method: "http", type: "dv", settings: { min_tls_version: "1.2" } } }),
+    })) as CustomHostname & { id: string }
+    // Without its route the domain would reach no app, so it isn't kept.
+    const route = await cloudflare(`/zones/${settings.zone}/workers/routes`, {
+      method: "POST",
+      ...json({ pattern: `${hostname}/*`, script: app.script }),
+    }).catch(async (error: unknown) => {
+      await cloudflare(`/zones/${settings.zone}/custom_hostnames/${created.id}`, { method: "DELETE" })
+      throw error
+    })
+    await ctx.runMutation(internal.apps.store.addDomain, {
+      user: args.user,
+      slug: args.slug,
+      hostname,
+      hostnameId: created.id,
+      routeId: String(route.id),
+    })
+    return describe(hostname, created)
+  },
+})
+
+/** The app's domains with their current state from Cloudflare. */
+export const domains = internalAction({
+  args: { user: v.string(), slug: v.string() },
+  handler: async (ctx, args): Promise<Domain[]> => {
+    const settings = config()
+    await published(ctx, args.user, args.slug)
+    const rows = await ctx.runQuery(internal.apps.store.domains, { slug: args.slug })
+    return Promise.all(
+      rows.map(async (row) => {
+        const result = (await cloudflare(`/zones/${settings.zone}/custom_hostnames/${row.hostnameId}`)) as CustomHostname
+        const domain = describe(row.hostname, result)
+        if ((domain.status === "active") !== row.active)
+          await ctx.runMutation(internal.apps.store.setDomain, { hostname: row.hostname, active: domain.status === "active" })
+        return domain
+      }),
+    )
+  },
+})
+
+export const removeDomain = internalAction({
+  args: { user: v.string(), slug: v.string(), hostname: v.string() },
+  handler: async (ctx, args) => {
+    await published(ctx, args.user, args.slug)
+    const row = await ctx.runQuery(internal.apps.store.domain, { hostname: args.hostname })
+    if (!row || row.slug !== args.slug) return
+    await detach(row)
+    await ctx.runMutation(internal.apps.store.removeDomain, { hostname: args.hostname })
+  },
+})
+
+async function detach(domain: { hostnameId: string; routeId?: string }) {
+  const settings = config()
+  if (domain.routeId) await cloudflare(`/zones/${settings.zone}/workers/routes/${domain.routeId}`, { method: "DELETE" })
+  await cloudflare(`/zones/${settings.zone}/custom_hostnames/${domain.hostnameId}`, { method: "DELETE" })
+}
+
+/**
+ * One-time setup for custom domains on the app zone: an originless, proxied `domains` record for
+ * users to point their domains at, made the zone's Cloudflare for SaaS fallback origin. Run with
+ * `bunx convex run apps/cloudflare:setupDomains` (add `--prod` for production).
+ */
+export const setupDomains = internalAction({
+  args: {},
+  handler: async () => {
+    const settings = config()
+    const name = target()
+    const existing = (await cloudflare(`/zones/${settings.zone}/dns_records?name=${encodeURIComponent(name)}`)) as unknown as unknown[]
+    if (existing.length === 0)
+      await cloudflare(`/zones/${settings.zone}/dns_records`, {
+        method: "POST",
+        ...json({ type: "AAAA", name, content: "100::", proxied: true, comment: "Cryzo app custom domains point here" }),
+      })
+    const fallback = await cloudflare(`/zones/${settings.zone}/custom_hostnames/fallback_origin`, { method: "PUT", ...json({ origin: name }) })
+    return { target: name, fallback: fallback.status }
   },
 })

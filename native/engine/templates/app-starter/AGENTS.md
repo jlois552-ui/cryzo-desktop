@@ -11,7 +11,7 @@ A Cryzo app: a React site with a Cloudflare Worker behind it, a SQLite database 
 
 ## Where things go
 
-- `src/client/` is the React site. Style with Tailwind classes. `auth.ts` is the sign-in client: `authClient.useSession()`, `authClient.signIn.email(...)`, `authClient.signOut()`.
+- `src/client/` is the React site. Style with Tailwind classes. `auth.ts` is the sign-in client: `authClient.useSession()`, `authClient.signIn.email(...)`, `authClient.signIn.social({ provider: "cryzo" })`, `authClient.signOut()`. `App.tsx` already has the sign-in screen (Sign in with Cryzo, email and password, forgot password) and the `/reset-password` page; keep them when you replace the example.
 - `src/worker/index.ts` is the API (Hono). Every route lives under `/api`; any other path serves the site, so client-side routes work on reload.
 - `src/worker/db.ts` holds the table types and `database(env)`, a Kysely query builder. Use it for all data access instead of raw `env.DB` calls.
 - `src/worker/auth.ts` configures Better Auth. In a route, `await auth(c.env, c.req.raw).api.getSession({ headers: c.req.raw.headers })` returns the signed-in user or `null`.
@@ -43,17 +43,21 @@ Only add file storage when the app needs uploads (photos, documents, audio, vide
 - **Changing the database:** add a new file such as `migrations/0003_tasks.sql` and the matching type in `db.ts`. Never edit or delete a migration that may have run; write a new one instead. Use SQLite syntax and end each statement with `;` at the end of a line.
 - **Protecting data:** every route that reads or changes a user's data must check the session and filter by `session.user.id`. Never trust a user ID sent from the browser.
 - **Secrets:** never put API keys or passwords in files, not even in `.env`, and never ask the user to paste one into the chat. Read them from `env` in the Worker (add each to `Env` in `src/worker/env.d.ts`, optional, so the app still runs without it). Tell the user the exact name to add under **Publish → Secrets** next to the published app. The value goes straight to the app's host and nobody can view it again, including you. Cryzo blocks publishing when it finds a secret in the project.
-- **Google sign-in** turns on when the `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` secrets exist. Then add a button that calls `authClient.signIn.social({ provider: "google" })`. The Google OAuth client needs `<app address>/api/auth/callback/google` as its redirect URI.
+- **Sign-in** works with no setup once published:
+  - **Sign in with Cryzo** (one click with a Cryzo account, like Sign in with ChatGPT) is set up by Cryzo on publish. Visitors share only their name and email, and their user ID differs on every app. It isn't available in `npm run dev`, where the screen shows only email and password.
+  - **Email and password**, with password reset and email confirmation. Published, Cryzo sends the emails and new accounts confirm their address before signing in. In `npm run dev` nothing is emailed: each link is printed to the dev server's log instead (read it with `preview_logs`, lines starting `[email to`).
+  - **Google** turns on when the `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` secrets exist, and its button appears by itself. The Google OAuth client needs `<app address>/api/auth/callback/google` as its redirect URI.
+  - `GET /api/sign-in-options` says which of these are on, so the screen only shows buttons that work.
 - Secrets only exist on the published app. Code that needs one must handle it being missing in `npm run dev`, for example by showing that the feature isn't set up yet.
 - **Keep it portable:** stay on Workers-compatible packages (no native Node addons, no filesystem writes) and keep `wrangler.jsonc` as the single source of the app's settings.
 
 ## Publishing
 
-Publishing gives the app its own address on cryzo.dev, a database, a file bucket if `wrangler.jsonc` declares one, `APP_URL` and `BETTER_AUTH_SECRET`. Make sure `npm run build` succeeds first, then call the `publish` tool: it lists anything that blocks publishing, and otherwise publishes the app privately, so only the user can open it. The user makes it public, or publishes it themselves, with Cryzo's Publish button.
+Publishing gives the app its own address on cryzo.dev, a database, a file bucket if `wrangler.jsonc` declares one, `APP_URL`, `BETTER_AUTH_SECRET`, Sign in with Cryzo (`CRYZO_AUTH_URL`, `CRYZO_CLIENT_ID`, `CRYZO_CLIENT_SECRET`) and email for sign-in (`EMAIL`, `EMAIL_FROM`). The user can add their own domain under **Publish → Manage → Domains**; the app then answers on both addresses, so build links from the current address, never a hard-coded one. Make sure `npm run build` succeeds first, then call the `publish` tool: it lists anything that blocks publishing, and otherwise publishes the app privately, so only the user can open it. The user makes it public, or publishes it themselves, with Cryzo's Publish button.
 
 ## Moving to the user's own setup
 
 When the user wants to run the app on their own accounts:
 
-1. **Their own Cloudflare account:** run `npx wrangler login`, then `npx wrangler d1 create <name>`, and put the printed id in `wrangler.jsonc`. If the app has uploads, run `npx wrangler r2 bucket create <name>` and put that name under `r2_buckets`. Then run `npx wrangler secret put BETTER_AUTH_SECRET` (the user types a new random value), set `APP_URL` under `vars` and run `npm run deploy`. To keep the data, import an export of the Cryzo database with `npx wrangler d1 execute <name> --remote --file=<export.sql>`.
+1. **Their own Cloudflare account:** run `npx wrangler login`, then `npx wrangler d1 create <name>`, and put the printed id in `wrangler.jsonc`. If the app has uploads, run `npx wrangler r2 bucket create <name>` and put that name under `r2_buckets`. Then run `npx wrangler secret put BETTER_AUTH_SECRET` (the user types a new random value), set `APP_URL` under `vars` and run `npm run deploy`. Sign in with Cryzo only works on Cryzo's hosting, so its button disappears. For reset and confirmation emails, onboard a domain with `npx wrangler email sending enable <domain>`, add `"send_email": [{ "name": "EMAIL" }]` to `wrangler.jsonc` and an address on that domain as `EMAIL_FROM` under `vars`. To keep the data, import an export of the Cryzo database with `npx wrangler d1 execute <name> --remote --file=<export.sql>`.
 2. **Postgres (for example Neon or Supabase):** change `database()` in `db.ts` to Kysely's Postgres dialect, change `type: "sqlite"` to `"postgres"` in `auth.ts`, and convert the migrations to Postgres syntax.

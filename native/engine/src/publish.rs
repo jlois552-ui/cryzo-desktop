@@ -97,6 +97,9 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/cryzo/apps/secrets", post(secrets))
         .route("/api/cryzo/apps/secrets/set", post(set_secret))
         .route("/api/cryzo/apps/secrets/delete", post(delete_secret))
+        .route("/api/cryzo/apps/domains", post(domains))
+        .route("/api/cryzo/apps/domains/add", post(add_domain))
+        .route("/api/cryzo/apps/domains/remove", post(remove_domain))
         .with_state(engine)
 }
 
@@ -117,6 +120,24 @@ async fn set_secret(Json(input): Json<Value>) -> ApiResult {
 async fn delete_secret(Json(input): Json<Value>) -> ApiResult {
     let body = json!({"slug":input["slug"],"name":input["name"]});
     gateway("apps/secrets/delete", body).await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+/// The app's own domains, with the DNS records each needs and whether it works yet.
+async fn domains(Json(input): Json<Value>) -> ApiResult {
+    let domains = gateway("apps/domains", json!({"slug":input["slug"]})).await?;
+    Ok(Json(json!({"domains":domains})))
+}
+
+async fn add_domain(Json(input): Json<Value>) -> ApiResult {
+    let body = json!({"slug":input["slug"],"hostname":input["hostname"]});
+    let domain = gateway("apps/domains/add", body).await?;
+    Ok(Json(json!({"domain":domain})))
+}
+
+async fn remove_domain(Json(input): Json<Value>) -> ApiResult {
+    let body = json!({"slug":input["slug"],"hostname":input["hostname"]});
+    gateway("apps/domains/remove", body).await?;
     Ok(Json(json!({"ok":true})))
 }
 

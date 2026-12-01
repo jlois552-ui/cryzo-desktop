@@ -22,6 +22,9 @@ export async function cloudRequest(input: {
     | "apps/secrets"
     | "apps/secrets/set"
     | "apps/secrets/delete"
+    | "apps/domains"
+    | "apps/domains/add"
+    | "apps/domains/remove"
   body?: unknown
   fallback: string
 }) {

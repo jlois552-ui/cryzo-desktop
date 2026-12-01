@@ -102,7 +102,18 @@ export function readAssetRouting(value: unknown): AssetRouting {
 }
 
 // Set by Cryzo on every publish; the user can't replace or remove them.
-const MANAGED = new Set(["BETTER_AUTH_SECRET", "APP_URL", "DB", "ASSETS", "CRYZO_VIEW_KEY"])
+const MANAGED = new Set([
+  "BETTER_AUTH_SECRET",
+  "APP_URL",
+  "DB",
+  "ASSETS",
+  "CRYZO_VIEW_KEY",
+  "CRYZO_AUTH_URL",
+  "CRYZO_CLIENT_ID",
+  "CRYZO_CLIENT_SECRET",
+  "EMAIL",
+  "EMAIL_FROM",
+])
 // Cloudflare's limit for one Worker secret.
 const MAX_SECRET_BYTES = 5 * 1024
 
@@ -235,4 +246,16 @@ ${server ? `    if (first(url.pathname) || (request.method !== "GET" && request.
   },
 }
 `
+}
+
+// How many of their own domains one app can have.
+export const MAX_DOMAINS = 3
+
+/** Why `hostname` can't be added as an app's own domain, or undefined when it can. */
+export function hostnameProblem(hostname: string, appDomain: string) {
+  if (hostname.length > 253 || !/^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/.test(hostname))
+    return "Enter a domain like app.example.com, without https:// or a path."
+  if (!/[a-z]/.test(hostname.split(".").at(-1)!)) return "Enter a domain name, not an IP address."
+  if (hostname === appDomain || hostname.endsWith("." + appDomain)) return `Addresses on ${appDomain} come with publishing.`
+  return undefined
 }

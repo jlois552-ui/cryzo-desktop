@@ -154,9 +154,37 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     // Private apps open only through the owner's link from Cryzo; apps from before this was added are public.
     visibility: v.optional(v.union(v.literal("private"), v.literal("public"))),
+    // SHA-256 of the app's CRYZO_CLIENT_SECRET, which it shows Cryzo's sign-in to redeem a code. The secret itself is kept only by the app.
+    signinHash: v.optional(v.string()),
     // Signs a private app's links. It is also the app's CRYZO_VIEW_KEY secret, which its gate checks.
     viewKey: v.optional(v.string()),
   })
+  // The user's own domains for a published app, served through Cloudflare for SaaS.
+  appDomains: defineTable({
+    hostname: v.string(),
+    slug: v.string(),
+    user: v.string(),
+    // Cloudflare's custom hostname and Worker route for it.
+    hostnameId: v.string(),
+    routeId: v.optional(v.string()),
+    // Its certificate is issued and it serves the app, so Sign in with Cryzo may return there.
+    active: v.boolean(),
+  })
+    .index("by_hostname", ["hostname"])
+    .index("by_slug", ["slug"]),
+  // Short-lived Sign in with Cryzo codes and access tokens, stored by hash. Each is used once or expires.
+  appGrants: defineTable({
+    kind: v.union(v.literal("code"), v.literal("token")),
+    hash: v.string(),
+    slug: v.string(),
+    user: v.string(),
+    redirect: v.optional(v.string()),
+    challenge: v.optional(v.string()),
+    profile: v.object({ email: v.string(), name: v.string(), image: v.optional(v.string()) }),
+    expiresAt: v.number(),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_expiry", ["expiresAt"]),
     .index("by_slug", ["slug"])
     .index("by_user", ["user"]),
 })

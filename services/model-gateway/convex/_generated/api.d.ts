@@ -10,6 +10,7 @@
 
 import type * as apps_cloudflare from "../apps/cloudflare.js";
 import type * as apps_http from "../apps/http.js";
+import type * as apps_signin from "../apps/signin.js";
 import type * as apps_store from "../apps/store.js";
 import type * as auth from "../auth.js";
 import type * as cloud_http from "../cloud/http.js";
@@ -32,6 +33,7 @@ import type * as lib_providers_net from "../lib/providers/net.js";
 import type * as lib_providers_reddit from "../lib/providers/reddit.js";
 import type * as lib_providers_tiktok from "../lib/providers/tiktok.js";
 import type * as lib_providers_x from "../lib/providers/x.js";
+import type * as lib_signin from "../lib/signin.js";
 import type * as lib_providers_youtube from "../lib/providers/youtube.js";
 import type * as lib_ticket from "../lib/ticket.js";
 import type * as lib_voice from "../lib/voice.js";
@@ -40,6 +42,7 @@ import type * as market_store from "../market/store.js";
 import type * as market_worker from "../market/worker.js";
 import type * as quota from "../quota.js";
 import type * as remote_http from "../remote/http.js";
+import type * as search from "../search.js";
 import type * as remote_store from "../remote/store.js";
 import type * as voice_http from "../voice/http.js";
 import type * as voice_store from "../voice/store.js";
@@ -53,6 +56,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   "apps/cloudflare": typeof apps_cloudflare;
+  "apps/signin": typeof apps_signin;
   "apps/http": typeof apps_http;
   "apps/store": typeof apps_store;
   auth: typeof auth;
@@ -75,6 +79,7 @@ declare const fullApi: ApiFromModules<{
   "lib/providers/net": typeof lib_providers_net;
   "lib/providers/reddit": typeof lib_providers_reddit;
   "lib/providers/tiktok": typeof lib_providers_tiktok;
+  "lib/signin": typeof lib_signin;
   "lib/providers/x": typeof lib_providers_x;
   "lib/providers/youtube": typeof lib_providers_youtube;
   "lib/ticket": typeof lib_ticket;
@@ -83,6 +88,7 @@ declare const fullApi: ApiFromModules<{
   "market/store": typeof market_store;
   "market/worker": typeof market_worker;
   quota: typeof quota;
+  search: typeof search;
   "remote/http": typeof remote_http;
   "remote/store": typeof remote_store;
   "voice/http": typeof voice_http;

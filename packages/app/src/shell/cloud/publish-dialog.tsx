@@ -8,6 +8,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
 import { cloudRequest } from "./api"
+import { AppDomains } from "./app-domains"
 import { AppSecrets } from "./app-secrets"
 
 type Problem = { path: string; reason: string }
@@ -54,7 +55,10 @@ export function DialogPublish(props: { directory: string }) {
       | "apps/data"
       | "apps/secrets"
       | "apps/secrets/set"
-      | "apps/secrets/delete",
+      | "apps/secrets/delete"
+      | "apps/domains"
+      | "apps/domains/add"
+      | "apps/domains/remove",
     body?: unknown,
   ) =>
     cloudRequest({
@@ -246,6 +250,7 @@ export function DialogPublish(props: { directory: string }) {
                   <Show when={state.manage === app.slug}>
                     <div class="flex flex-col gap-3">
                       <Show when={app.url}>
+                        <AppDomains slug={app.slug} call={call} />
                         <AppSecrets slug={app.slug} call={call} />
                         <div class="flex flex-col gap-1.5 rounded-lg border border-v2-border-border-base p-3">
                           <p class="text-[12px] leading-4 text-v2-text-text-muted">
