@@ -184,3 +184,17 @@ curl "http://127.0.0.1:4799/summary"
 - The ChatGPT side beyond calculator, as above.
 - Several runs per task on both sides; this was one run each, plus two re-runs of the fixed tasks.
 - Claude and Cryzo's free models on the same tasks.
+
+## Cryzo vs ChatGPT and Cursor, end to end (2026-12-01)
+
+The plan was to time all three desktop apps on the same tasks with the same model: GPT-6.2 Sol, Medium, from a fresh chat for every run. Only Cryzo finished.
+
+| Task | Run 1 | Run 2 | Run 3 | Median | Tool calls |
+|---|---|---|---|---|---|
+| Open Calculator, work out 847 × 293, type the result in a new Notepad tab without saving | 48.0 s | 32.3 s | 22.8 s | 32.3 s | 2–5 |
+| Open Settings > System > About and report the edition, version and build | 17.1 s | 11.7 s | 11.7 s | 11.7 s | 2–3 |
+
+- Every run was correct. Notepad held 248171 after each Calculator run, and each Settings answer (Windows 11 Home, 26H2, build 26300.10075) matched the registry.
+- Times run from the prompt to the turn going idle, read from Cryzo's session store (`bench-cryzo.ts` in the session scratchpad). They include the model's thinking; desktop approvals were off.
+- **ChatGPT desktop:** the first run stopped on "Allow ChatGPT to use node_repl?". That prompt is the owner's to answer, so it was denied and the ChatGPT lane was skipped. A fair rerun needs the owner to pre-approve node_repl, Calculator, Notepad and Settings.
+- **Cursor 3.32.10:** Cursor documents computer use for macOS and Linux workers only, and on this Windows PC the agent's @ menu has no Computer Use entry. Run it on the Mac.
