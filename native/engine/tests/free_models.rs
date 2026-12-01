@@ -55,7 +55,7 @@ async fn free_models_are_listed_before_sign_in_and_prompting_them_asks_for_it() 
         .iter()
         .filter(|model| model["providerID"] == "cryzo")
         .collect();
-    assert_eq!(free[0]["id"], "z-ai/glm-5.3-flash");
+    assert_eq!(free[0]["id"], "deepseek/deepseek-v4.1-flash-1017");
     assert!(free.iter().all(|model| model["family"] == model["id"]));
     let (_, providers) = call("GET", "/api/provider?location%5Bdirectory%5D=".into(), None).await;
     assert!(

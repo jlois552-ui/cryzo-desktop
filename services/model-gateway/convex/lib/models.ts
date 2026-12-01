@@ -1,7 +1,7 @@
-// Cryzo Free's models on OpenRouter, in picker order; GLM-5.3 Flash is the default coding model.
-// Each is wired in by ID, never through OpenRouter's automatic router.
+// Cryzo Free's models on OpenRouter, in picker order; DeepSeek V4.1 Flash 1017 is the default
+// coding model. Each is wired in by ID, never through OpenRouter's automatic router.
 export const modelIDs = [
-  "z-ai/glm-5.3-flash", "deepseek/deepseek-v4.1-flash", "xiaomi/mimo-v2.6-flash", "tencent/hy4-flash",
+  "deepseek/deepseek-v4.1-flash-1017", "z-ai/glm-5.3-flash", "xiaomi/mimo-v2.6-flash", "tencent/hy4-flash",
   "reflection/beam-1.0-501b-a23b", "nvidia/nemotron-3.5-lightning", "nvidia/nemotron-3.5-super-vl", "recursive/flint-v1.0:free",
 ] as const
 

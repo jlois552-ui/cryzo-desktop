@@ -16,7 +16,7 @@ function Read-Secret([string]$Prompt) {
 $openrouter = Read-Secret 'OpenRouter API key (sk-or-..., hidden)'
 if ($openrouter) {
     # A one-token request with Cryzo Free's default model checks the key and the account's credit.
-    $body = '{"model":"z-ai/glm-5.3-flash","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
+    $body = '{"model":"deepseek/deepseek-v4.1-flash-1017","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'
     $status = try {
         (Invoke-WebRequest 'https://openrouter.ai/api/v1/chat/completions' -Method Post -UseBasicParsing `
             -Headers @{ Authorization = "Bearer $openrouter" } -ContentType 'application/json' -Body $body).StatusCode

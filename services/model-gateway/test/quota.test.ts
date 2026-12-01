@@ -14,8 +14,8 @@ function setup() {
   })
   return { t, actor, user: actor("alice") }
 }
-test("catalog lists Cryzo Free's OpenRouter models with GLM-5.3 Flash first", () => {
-  expect(modelIDs[0]).toBe("z-ai/glm-5.3-flash")
+test("catalog lists Cryzo Free's OpenRouter models with DeepSeek V4.1 Flash 1017 first", () => {
+  expect(modelIDs[0]).toBe("deepseek/deepseek-v4.1-flash-1017")
   expect(modelIDs).toHaveLength(8)
   expect(availableModels().map((m) => m.id)).toEqual([...modelIDs])
 })
@@ -26,7 +26,7 @@ test("gateway pins each model and drops client routing and billing options", () 
   expect(result.body.provider).toBeUndefined()
   expect(result.body.plugins).toBeUndefined()
   expect(result.body.route).toBeUndefined()
-  expect(result.body.models).toEqual(["z-ai/glm-5.3-flash"])
+  expect(result.body.models).toEqual(["deepseek/deepseek-v4.1-flash-1017"])
   expect(() => inferenceBody({ model: "openai/gpt-6" })).toThrow("unsupported free model")
   expect(() => inferenceBody({ model: "openrouter/free" })).toThrow("unsupported free model")
 })

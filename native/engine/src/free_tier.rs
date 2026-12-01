@@ -17,11 +17,12 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 
-/// OpenRouter IDs in picker order; the renderer defaults to the first, GLM-5.3 Flash. The gateway
-/// (`services/model-gateway/convex/lib/models.ts`) keeps the same list and decides routing.
+/// OpenRouter IDs in picker order; the renderer defaults to the first, DeepSeek V4.1 Flash 1017.
+/// The gateway (`services/model-gateway/convex/lib/models.ts`) keeps the same list and decides
+/// routing.
 pub const MODELS: &[&str] = &[
+    "deepseek/deepseek-v4.1-flash-1017",
     "z-ai/glm-5.3-flash",
-    "deepseek/deepseek-v4.1-flash",
     "xiaomi/mimo-v2.6-flash",
     "tencent/hy4-flash",
     "reflection/beam-1.0-501b-a23b",
