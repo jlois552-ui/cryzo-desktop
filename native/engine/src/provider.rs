@@ -6,6 +6,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+/// How long a streaming model may send nothing before the step is stopped as stalled. Reasoning
+/// models stream their thinking as they go, so a healthy stream is never quiet this long.
+const STALL: std::time::Duration = std::time::Duration::from_secs(150);
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Message {
     pub role: String,
@@ -234,13 +238,26 @@ pub async fn completion_events(
     let mut calls = std::collections::BTreeMap::<u64, ToolCall>::new();
     let mut usage = json!({});
     let mut finish = "stop".to_owned();
+    // A stream can stall mid-step with the connection still open, sometimes still sending keep-alive
+    // comments, and the step then showed as working for minutes with nothing happening. Time since
+    // the last event, not the last byte, decides that the model stopped responding.
+    let mut last_event = tokio::time::Instant::now();
     loop {
         let next = tokio::select! {
             _ = cancel.cancelled() => bail!("generation interrupted"),
-            next = stream.next() => next,
+            next = tokio::time::timeout_at(last_event + STALL, stream.next()) => next.map_err(|_| {
+                anyhow::anyhow!(
+                    "the model stopped responding for {} seconds, so this step was stopped; try again",
+                    STALL.as_secs()
+                )
+            })?,
         };
         let Some(chunk) = next else { break };
-        for data in decoder.push(&chunk?)? {
+        let events = decoder.push(&chunk?)?;
+        if !events.is_empty() {
+            last_event = tokio::time::Instant::now();
+        }
+        for data in events {
             if data == "[DONE]" {
                 finished = true;
                 continue;
