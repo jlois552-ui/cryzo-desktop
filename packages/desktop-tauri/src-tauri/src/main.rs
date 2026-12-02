@@ -142,9 +142,11 @@ async fn save_credential(
     .map_err(|error| error.to_string())?
 }
 
-/// Brings the main window back from the tray, the taskbar or a second launch.
+/// Brings the main window back from the tray, the taskbar or a second launch. It is looked up as a
+/// window, not a webview window: once the browser pane adds its webviews it holds several, and the
+/// webview-window lookup no longer finds it, which left a closed Cryzo impossible to reopen.
 fn reveal(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();

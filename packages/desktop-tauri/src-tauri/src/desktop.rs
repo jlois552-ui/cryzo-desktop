@@ -292,7 +292,7 @@ pub async fn native_bootstrap(
     host: State<'_, DesktopHost>,
 ) -> Result<Value, String> {
     let factor = host.zoom_level()?;
-    app.get_webview_window("main")
+    app.get_webview("main")
         .ok_or("main window is unavailable")?
         .set_zoom(factor)
         .map_err(|e| e.to_string())?;
@@ -313,9 +313,10 @@ pub async fn desktop_call(
             .call(&tag, &payload)
             .map_err(|error| error.to_string());
     }
-    let window = app
-        .get_webview_window("main")
-        .ok_or("main window is unavailable")?;
+    // The window and its own webview are looked up separately: with the browser pane's webviews
+    // added, the main window is no longer a single webview window.
+    let window = app.get_window("main").ok_or("main window is unavailable")?;
+    let view = || app.get_webview("main").ok_or("main window is unavailable");
     let text = |key: &str| {
         payload[key]
             .as_str()
@@ -357,7 +358,7 @@ pub async fn desktop_call(
                     window.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
                     app.emit("cryzo:desktop", json!({"_tag":"WindowFullscreenChanged","fullscreen":fullscreen})).map_err(|e| e.to_string())?;
                 }
-                "view.reload" => window.eval("window.location.reload()").map_err(|e| e.to_string())?,
+                "view.reload" => view()?.eval("window.location.reload()").map_err(|e| e.to_string())?,
                 "app.relaunch" => app.restart(),
                 action => return Err(format!("Native menu action is not implemented: {action}")),
             }
@@ -445,7 +446,7 @@ pub async fn desktop_call(
                 else { payload["factor"].as_f64().ok_or("invalid zoom factor")? };
             if !factor.is_finite() || !(0.2..=10.0).contains(&factor) { return Err("zoom is out of range".into()); }
             if tag == "WindowSetZoomLevel" && ![1.0,1.1,1.25,1.5,1.75,2.0].contains(&factor) { return Err("invalid desktop zoom level".into()); }
-            window.set_zoom(factor).map_err(|e| e.to_string())?;
+            view()?.set_zoom(factor).map_err(|e| e.to_string())?;
             *host.zoom.lock().await = factor;
             if tag == "WindowSetZoomLevel" { host.set_setting("zoom", &factor.to_string())?; }
             app.emit("cryzo:desktop", json!({"_tag":"WindowZoomChanged","factor":factor,"level":host.zoom_level()?})).map_err(|e| e.to_string())?;
