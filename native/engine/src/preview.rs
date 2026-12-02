@@ -244,6 +244,8 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
             continue;
         };
         let href = state[0].as_str().unwrap_or_default();
+        // WebView2 shows its own error page when a site can't be reached or its certificate fails.
+        ensure!(!href.starts_with("chrome-error:"), "{}", unreachable(url));
         let moved = before.as_ref().and_then(Value::as_str) != Some(href);
         if state[1] == "complete"
             && href.starts_with("http")
@@ -252,11 +254,21 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
             return Ok(());
         }
     }
+    let href = evaluate(&*pane, "location.href")
+        .await
+        .context("the browser pane didn't open; ask the user to show this conversation in Cryzo")?;
     ensure!(
-        evaluate(&*pane, "location.href").await.is_ok(),
-        "the browser pane didn't open; ask the user to show this conversation in Cryzo"
+        href.as_str().is_some_and(|href| href.starts_with("http")),
+        "{}",
+        unreachable(url)
     );
     Ok(())
+}
+
+fn unreachable(url: &str) -> String {
+    format!(
+        "{url} didn't load: the site is down or unreachable, or its HTTPS certificate isn't ready yet. A new custom domain can take a few minutes; try again shortly"
+    )
 }
 
 async fn evaluate(pane: &dyn PaneHost, expression: &str) -> Result<Value> {
