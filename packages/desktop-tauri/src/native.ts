@@ -166,7 +166,7 @@ function createBrowserPane() {
   const newTabs = new Set<(url: string) => void>()
   const notes = new Set<(notes: readonly unknown[]) => void>()
   const selections = new Set<(selection: unknown) => void>()
-  const previews = new Set<(preview: { directory: string; url: string }) => void>()
+  const previews = new Set<(preview: { session: string; url: string }) => void>()
   const call = (tag: string, payload: object = {}) => invoke<void>("browser_pane", { tag, payload })
   const listen = <T>(set: Set<T>) => (callback: T) => {
     set.add(callback)
@@ -221,8 +221,8 @@ function createBrowserPane() {
         const sent = payload.notes
         notes.forEach((fn) => fn(sent))
       }
-      if (payload._tag === "BrowserOpen" && typeof payload.url === "string" && typeof payload.directory === "string") {
-        const preview = { directory: payload.directory, url: payload.url }
+      if (payload._tag === "BrowserOpen" && typeof payload.url === "string" && typeof payload.session === "string") {
+        const preview = { session: payload.session, url: payload.url }
         previews.forEach((fn) => fn(preview))
       }
     },

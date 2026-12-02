@@ -44,6 +44,8 @@ pub struct Engine {
     pub previews: crate::preview::Previews,
     /// The desktop app's browser pane, when there is one.
     pub(crate) pane: std::sync::OnceLock<Arc<dyn crate::preview::PaneHost>>,
+    /// (session, site) pairs the user allowed the agent to use in the browser pane.
+    pub(crate) pane_sites: Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 impl Engine {
@@ -81,6 +83,7 @@ impl Engine {
             desktop_apps: Mutex::new(std::collections::HashSet::new()),
             previews: crate::preview::Previews::default(),
             pane: std::sync::OnceLock::new(),
+            pane_sites: Mutex::new(std::collections::HashSet::new()),
             ptys: crate::pty::PtyManager::new(desktop_events.clone()),
             desktop_events,
         })

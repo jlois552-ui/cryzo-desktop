@@ -9,14 +9,15 @@ const LABEL: &str = "browser";
 const SENTINEL: &str = "cryzo-note.invalid";
 const PICKER: &str = include_str!("browser-picker.js");
 
-/// Lets the engine show a dev server it started: the renderer opens the pane at the URL.
+/// Lets the engine show a dev server it started or a site the agent opened: the renderer opens the
+/// pane at the URL when that conversation is in view.
 pub struct PreviewPane(pub tauri::AppHandle);
 
 impl cryzo_engine::preview::PaneHost for PreviewPane {
-    fn open(&self, directory: &std::path::Path, url: &str) {
+    fn open(&self, session: &str, url: &str) {
         let _ = self.0.emit(
             "cryzo:desktop",
-            json!({"_tag":"BrowserOpen","directory":directory,"url":url}),
+            json!({"_tag":"BrowserOpen","session":session,"url":url}),
         );
     }
 

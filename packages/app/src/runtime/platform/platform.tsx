@@ -111,8 +111,8 @@ export type BrowserPane = {
   onNotes(callback: (notes: readonly unknown[]) => void): () => void
   /** The raw element the user chose to edit, validate before use. */
   onSelection(callback: (selection: unknown) => void): () => void
-  /** The agent started a project's dev server and it answers at `url`. */
-  onPreview(callback: (preview: { directory: string; url: string }) => void): () => void
+  /** The agent of conversation `session` started a dev server that answers at `url`, or opened a site there. */
+  onPreview(callback: (preview: { session: string; url: string }) => void): () => void
 }
 
 export type FatalRendererErrorLog = {

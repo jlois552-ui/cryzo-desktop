@@ -1598,6 +1598,9 @@ export const dict = {
   "settings.permissions.tool.desktop.title": "Computer use",
   "settings.permissions.tool.desktop.description":
     "Control an app on this computer. Check what it will do; press Ctrl+Alt+Esc (Control+Option+Esc on a Mac) at any time to stop.",
+  "settings.permissions.tool.browser.title": "Browser",
+  "settings.permissions.tool.browser.description":
+    "Let the agent read and use this site in the browser pane for the rest of this conversation. You may be signed in there.",
 
   "session.delete.failed.title": "Failed to delete session",
   "session.delete.title": "Delete session",

@@ -58,8 +58,8 @@ pub type Reply = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value
 /// The app's browser pane. The desktop host installs one at startup; the headless engine has
 /// none, so previews are only reported and the page tools are unavailable.
 pub trait PaneHost: Send + Sync {
-    /// Shows `url` in the pane.
-    fn open(&self, directory: &Path, url: &str);
+    /// Shows `url` in the pane, when the conversation `session` is the one in view.
+    fn open(&self, session: &str, url: &str);
     /// A DevTools Protocol call on the pane's own page, never on Cryzo's interface.
     fn cdp(&self, method: &str, params: Value) -> Reply;
 }
@@ -76,7 +76,13 @@ impl Previews {
 }
 
 /// Starts (or restarts) the project's dev server and waits until it answers.
-pub async fn start(engine: &Engine, root: &Path, program: &str, args: &[String]) -> Result<String> {
+pub async fn start(
+    engine: &Engine,
+    session: &str,
+    root: &Path,
+    program: &str,
+    args: &[String],
+) -> Result<String> {
     engine.previews.stop(root);
     let mut command = crate::tools::command(program, args, root)?;
     command
@@ -130,7 +136,7 @@ pub async fn start(engine: &Engine, root: &Path, program: &str, args: &[String])
             && answers(&url).await
         {
             if let Some(pane) = engine.pane.get() {
-                pane.open(root, &url);
+                pane.open(session, &url);
             }
             return Ok(format!(
                 "The app is running at {url} and is shown in Cryzo's browser pane.\nRecent output:\n{}",
@@ -169,28 +175,88 @@ pub fn stop(engine: &Engine, root: &Path) -> String {
     }
 }
 
-/// The page tools act only on the project's own running preview: the agent tests the app it is
-/// building, and can't reach whatever else the user opened in the pane.
-async fn preview_page(engine: &Engine, root: &Path) -> Result<Arc<dyn PaneHost>> {
-    let pane = engine
+/// The pane's page. The session runner checks first that it is the project's preview or a site the
+/// user allowed, so the agent can't reach whatever else the user opened in the pane.
+fn pane(engine: &Engine) -> Result<Arc<dyn PaneHost>> {
+    engine
         .pane
         .get()
         .cloned()
-        .context("Cryzo's browser pane is only available in the desktop app")?;
+        .context("Cryzo's browser pane is only available in the desktop app")
+}
+
+/// The site the project's running preview is on, if one runs.
+pub fn preview_site(engine: &Engine, root: &Path) -> Option<String> {
     let url = engine
         .previews
         .0
         .lock()
         .unwrap()
         .get(root)
-        .and_then(|running| running.log.lock().unwrap().url.clone())
-        .context("no preview is running for this project; start one with preview")?;
-    let origin = evaluate(&*pane, "location.origin").await?;
+        .and_then(|running| running.log.lock().unwrap().url.clone())?;
+    site(&url).ok()
+}
+
+/// The address of the page the pane shows.
+pub async fn page_url(engine: &Engine) -> Result<String> {
+    let href = evaluate(&*pane(engine)?, "location.href").await?;
+    let href = href.as_str().unwrap_or_default();
     ensure!(
-        origin.as_str() == Some(url.as_str()),
-        "the browser pane shows another page; reopen the preview at {url} first"
+        href.starts_with("http"),
+        "the browser pane shows no web page; open one with page_open"
     );
-    Ok(pane)
+    Ok(href.to_owned())
+}
+
+/// The site a web address belongs to, the unit the user allows: its domain without subdomains,
+/// like squarespace.com for account.squarespace.com. A country domain with a short second level
+/// (example.co.uk) keeps three labels, and an IP address or localhost stays as it is.
+pub fn site(url: &str) -> Result<String> {
+    let url = url::Url::parse(url).context("not a web address")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "only http and https pages open in the browser pane"
+    );
+    let host = url.host_str().context("the address has no host")?;
+    if !matches!(url.host(), Some(url::Host::Domain(_))) {
+        return Ok(host.to_owned());
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let labels = host.split('.').collect::<Vec<_>>();
+    let country = labels.len() >= 3
+        && labels[labels.len() - 1].len() == 2
+        && labels[labels.len() - 2].len() <= 3;
+    let keep = if country { 3 } else { 2 };
+    Ok(labels[labels.len().saturating_sub(keep)..].join("."))
+}
+
+/// Opens `url` in the pane of the conversation `session` and waits until the page has loaded (up
+/// to 20 seconds; a slow page is read as far as it got).
+pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> {
+    let pane = pane(engine)?;
+    let before = evaluate(&*pane, "location.href").await.ok();
+    pane.open(session, url);
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(20) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The pane may not exist yet, or still be on the page it showed before.
+        let Ok(state) = evaluate(&*pane, "[location.href, document.readyState]").await else {
+            continue;
+        };
+        let href = state[0].as_str().unwrap_or_default();
+        let moved = before.as_ref().and_then(Value::as_str) != Some(href);
+        if state[1] == "complete"
+            && href.starts_with("http")
+            && (moved || started.elapsed() > Duration::from_secs(3))
+        {
+            return Ok(());
+        }
+    }
+    ensure!(
+        evaluate(&*pane, "location.href").await.is_ok(),
+        "the browser pane didn't open; ask the user to show this conversation in Cryzo"
+    );
+    Ok(())
 }
 
 async fn evaluate(pane: &dyn PaneHost, expression: &str) -> Result<Value> {
@@ -215,11 +281,11 @@ async fn evaluate(pane: &dyn PaneHost, expression: &str) -> Result<Value> {
 /// Lines a page_read shows, as many as a desktop snapshot by default.
 const PAGE_LINES: usize = 250;
 
-/// The preview as its accessibility tree, the way browser agents read pages: one line per element
+/// The pane's page as its accessibility tree, the way browser agents read pages: one line per element
 /// that matters (`[e12] button "Sign in" focused`), with IDs page_act takes. Cryzo's Chrome tools
 /// read pages through the same code.
-pub async fn page_read(engine: &Engine, root: &Path) -> Result<String> {
-    let pane = preview_page(engine, root).await?;
+pub async fn page_read(engine: &Engine) -> Result<String> {
+    let pane = pane(engine)?;
     let tree = pane.cdp("Accessibility.getFullAXTree", json!({})).await?;
     let (mut lines, _) = cryzo_desktop_control::ax::snapshot(
         &tree,
@@ -242,12 +308,11 @@ pub async fn page_read(engine: &Engine, root: &Path) -> Result<String> {
 /// click it, type text into it, choose an option of a select, press a key on it, or scroll to it.
 pub async fn page_act(
     engine: &Engine,
-    root: &Path,
     element: &str,
     action: &str,
     text: Option<&str>,
 ) -> Result<String> {
-    let pane = preview_page(engine, root).await?;
+    let pane = pane(engine)?;
     let backend = element
         .trim()
         .trim_matches(['[', ']'])
@@ -357,10 +422,10 @@ async fn center(pane: &dyn PaneHost, node: &Value) -> Option<(f64, f64)> {
     })
 }
 
-/// The preview as the user sees it, as tool content: a line of text and the picture as a
+/// The pane's page as the user sees it, as tool content: a line of text and the picture as a
 /// `Tool.FileContent` data URL. JPEG keeps it small; the model reads the page with page_read first.
-pub async fn page_screenshot(engine: &Engine, root: &Path) -> Result<Value> {
-    let pane = preview_page(engine, root).await?;
+pub async fn page_screenshot(engine: &Engine) -> Result<Value> {
+    let pane = pane(engine)?;
     let address = evaluate(&*pane, "location.href").await?;
     let shot = pane
         .cdp(
@@ -378,10 +443,10 @@ pub async fn page_screenshot(engine: &Engine, root: &Path) -> Result<Value> {
     ]))
 }
 
-/// Errors the preview's page reported (uncaught errors, rejected promises, console.error),
+/// Errors the pane's page reported (uncaught errors, rejected promises, console.error),
 /// collected by the pane's page script since the page loaded.
-pub async fn page_errors(engine: &Engine, root: &Path) -> Result<String> {
-    let pane = preview_page(engine, root).await?;
+pub async fn page_errors(engine: &Engine) -> Result<String> {
+    let pane = pane(engine)?;
     let errors = evaluate(&*pane, "JSON.stringify(window.__cryzoErrors || [])").await?;
     let errors: Vec<String> = serde_json::from_str(errors.as_str().unwrap_or("[]"))?;
     Ok(if errors.is_empty() {
@@ -543,6 +608,31 @@ mod tests {
         );
         assert_eq!(local_url("see https://vite.dev for docs"), None);
         assert_eq!(local_url("http://localhost:abc"), None);
+    }
+
+    #[test]
+    fn a_site_is_allowed_by_its_domain_without_subdomains() {
+        for (url, expected) in [
+            (
+                "https://account.squarespace.com/domains/managed/cryzo.me",
+                "squarespace.com",
+            ),
+            ("https://login.squarespace.com/", "squarespace.com"),
+            ("https://cryzo.me", "cryzo.me"),
+            ("https://shop.example.co.uk/basket", "example.co.uk"),
+            ("http://localhost:5173/", "localhost"),
+            ("http://127.0.0.1:8787/", "127.0.0.1"),
+            ("https://WWW.Example.COM./", "example.com"),
+        ] {
+            assert_eq!(site(url).unwrap(), expected, "{url}");
+        }
+        for url in [
+            "file:///C:/Windows/win.ini",
+            "javascript:alert(1)",
+            "not a url",
+        ] {
+            assert!(site(url).is_err(), "{url}");
+        }
     }
 
     #[tokio::test]

@@ -208,6 +208,9 @@ impl Engine {
         if desktop {
             system.push(json!({"role":"system","content":cryzo_desktop_control::INSTRUCTIONS}));
         }
+        if self.pane.get().is_some() {
+            system.push(json!({"role":"system","content":PANE_BROWSER}));
+        }
         let model_id = provider.model["id"].as_str().context("model missing")?;
         let provider_id = provider.model["providerID"]
             .as_str()
@@ -367,11 +370,14 @@ impl Engine {
                 ])
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let tools = tool_definitions(
-                plan,
-                desktop,
-                vision,
-                crate::mcp_marketplace::definition(&self.store)?,
+            let tools = pane_browser(
+                tool_definitions(
+                    plan,
+                    desktop,
+                    vision,
+                    crate::mcp_marketplace::definition(&self.store)?,
+                ),
+                self.pane.get().is_some(),
             );
             return self
                 .claude_turn(
@@ -416,11 +422,14 @@ impl Engine {
                 request.as_object_mut().unwrap().remove("cryzo_step_id");
             }
             if tools {
-                request["tools"] = tool_definitions(
-                    plan,
-                    desktop,
-                    vision,
-                    crate::mcp_marketplace::definition(&self.store)?,
+                request["tools"] = pane_browser(
+                    tool_definitions(
+                        plan,
+                        desktop,
+                        vision,
+                        crate::mcp_marketplace::definition(&self.store)?,
+                    ),
+                    self.pane.get().is_some(),
                 );
             }
             // ChatGPT access tokens last about an hour, so each step refreshes when needed. Like the
@@ -601,7 +610,7 @@ impl Engine {
                 return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=self.desktop_tool(session,&operation,approval.as_deref())=>result};
             }
             if operation.is_preview() {
-                return self.preview_tool(session,workspace.root(),&operation,approval.as_deref()).await;
+                return self.preview_tool(session,message,call_id,workspace.root(),&operation,approval.as_deref(),cancel.clone()).await;
             }
             if matches!(operation, Operation::Publish {}) {
                 // The card publishes the session's folder as the app knows it.
@@ -900,16 +909,44 @@ impl Engine {
         }
     }
 
-    /// The project's dev server. Starting it consumes the approval bound to the exact command;
-    /// reading its output and stopping it need none. Projects in Cryzo Cloud preview with the
-    /// Preview button under the composer instead.
+    /// The project's dev server and the browser pane. Starting the server consumes the approval
+    /// bound to the exact command; reading its output and stopping it need none. Projects in Cryzo
+    /// Cloud preview with the Preview button under the composer instead. The page tools work on the
+    /// preview, or on a site the user allowed for this conversation, like Claude's built-in browser.
+    #[allow(clippy::too_many_arguments)]
     async fn preview_tool(
         &self,
         session: &str,
+        message: &str,
+        call: &str,
         root: &std::path::Path,
         operation: &Operation,
         approval: Option<&str>,
+        cancel: CancellationToken,
     ) -> Result<Value> {
+        if let Operation::PageOpen { url } = operation {
+            let site = crate::preview::site(url)?;
+            if crate::preview::preview_site(self, root).as_deref() != Some(site.as_str()) {
+                self.allow_site(session, message, call, &site, cancel.clone())
+                    .await?;
+            }
+            crate::preview::page_open(self, session, url).await?;
+        }
+        if matches!(
+            operation,
+            Operation::PageOpen { .. }
+                | Operation::PageRead {}
+                | Operation::PageAct { .. }
+                | Operation::PageErrors {}
+                | Operation::PageScreenshot {}
+        ) {
+            // The page may have moved to another site since: a redirect, a sign-in, a link.
+            let site = crate::preview::site(&crate::preview::page_url(self).await?)?;
+            if crate::preview::preview_site(self, root).as_deref() != Some(site.as_str()) {
+                self.allow_site(session, message, call, &site, cancel)
+                    .await?;
+            }
+        }
         if operation.needs_approval() {
             self.store.consume_approval(
                 session,
@@ -923,25 +960,52 @@ impl Engine {
                     crate::cloud::project(root).is_none(),
                     "this project runs in Cryzo Cloud; ask the user to use Preview under the composer"
                 );
-                crate::preview::start(self, root, program, args).await?
+                crate::preview::start(self, session, root, program, args).await?
             }
             Operation::PreviewLogs { lines } => {
                 crate::preview::logs(self, root, lines.unwrap_or(80))?
             }
             Operation::PreviewStop {} => crate::preview::stop(self, root),
-            Operation::PageRead {} => crate::preview::page_read(self, root).await?,
+            Operation::PageOpen { .. } | Operation::PageRead {} => {
+                crate::preview::page_read(self).await?
+            }
             Operation::PageAct {
                 element,
                 action,
                 text,
-            } => crate::preview::page_act(self, root, element, action, text.as_deref()).await?,
-            Operation::PageErrors {} => crate::preview::page_errors(self, root).await?,
+            } => crate::preview::page_act(self, element, action, text.as_deref()).await?,
+            Operation::PageErrors {} => crate::preview::page_errors(self).await?,
             Operation::PageScreenshot {} => {
-                return Ok(json!({ "parts": crate::preview::page_screenshot(self, root).await? }));
+                return Ok(json!({ "parts": crate::preview::page_screenshot(self).await? }));
             }
             _ => anyhow::bail!("not a preview tool"),
         };
         Ok(Value::String(text))
+    }
+
+    /// Asks the user, once per conversation, before the agent uses a site in the browser pane,
+    /// where the user may be signed in.
+    async fn allow_site(
+        &self,
+        session: &str,
+        message: &str,
+        call: &str,
+        site: &str,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        let key = (session.to_owned(), site.to_owned());
+        if self.pane_sites.lock().await.contains(&key) {
+            return Ok(());
+        }
+        let operation =
+            json!({"tool":"browser","path":format!("Use {site} in Cryzo's browser pane")});
+        let approval = self
+            .ask_operation(session, message, call, &operation, cancel)
+            .await?;
+        self.store
+            .consume_approval(session, &approval, &operation)?;
+        self.pane_sites.lock().await.insert(key);
+        Ok(())
     }
 
     /// Marketing tools. Scheduling consumes the approval bound to the exact post; the tool call ID
@@ -1448,26 +1512,32 @@ fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>)
             vec![],
         ),
         (
+            "page_open",
+            "Open a website in Cryzo's browser pane, beside the chat where the user watches and can take over, and read it like page_read. The first time you use a site in this conversation the user is asked to allow it",
+            json!({"url":{"type":"string","description":"The full address, like https://example.com/page"}}),
+            vec!["url"],
+        ),
+        (
             "page_read",
-            "Read the app's preview in Cryzo's browser pane as its accessibility tree: one line per element, with IDs like e12 for page_act",
+            "Read the page in Cryzo's browser pane (the app's preview, or a site opened with page_open) as its accessibility tree: one line per element, with IDs like e12 for page_act",
             json!({}),
             vec![],
         ),
         (
             "page_act",
-            "Use element ID from page_read in the preview like a user: click it, type text into it (replacing what is there), select an option by its text, press a key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp) on it, or scroll it into view",
+            "Use element ID from page_read on the pane's page like a user: click it, type text into it (replacing what is there), select an option by its text, press a key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp) on it, or scroll it into view",
             json!({"element":{"type":"string","description":"Element ID from page_read, like e12"},"action":{"type":"string","enum":["click","type","select","press","scroll_into_view"]},"text":{"type":"string","description":"The text to type, the option to select, or the key to press"}}),
             vec!["element", "action"],
         ),
         (
             "page_errors",
-            "Errors the preview's page reported since it loaded (uncaught errors and console.error)",
+            "Errors the pane's page reported since it loaded (uncaught errors and console.error)",
             json!({}),
             vec![],
         ),
         (
             "page_screenshot",
-            "A picture of the app's preview in Cryzo's browser pane, as the user sees it. Use page_read for text and controls; use this for layout and visual checks",
+            "A picture of the page in Cryzo's browser pane, as the user sees it. Use page_read for text and controls; use this for layout and visual checks",
             json!({}),
             vec![],
         ),
@@ -1513,6 +1583,30 @@ fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>)
     tools.extend(mcp);
     json!(tools)
 }
+
+/// In the desktop app, websites open in Cryzo's browser pane, like Claude's and ChatGPT's built-in
+/// browsers: the user sees the page beside the chat and signs in there. Desktop control's separate
+/// Chrome, which sites such as Google refuse sign-ins in, is left out. Without a pane (the headless
+/// engine), page_open can't work, so it is left out instead.
+fn pane_browser(tools: Value, pane: bool) -> Value {
+    json!(
+        tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|tool| {
+                let name = tool["function"]["name"].as_str().unwrap_or_default();
+                if pane {
+                    !name.starts_with("desktop_browser_")
+                } else {
+                    name != "page_open"
+                }
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+const PANE_BROWSER: &str = "For websites, use Cryzo's browser pane, which the user sees beside the chat: open the address with page_open, then read and use the page with page_read and page_act, as for a preview. The user is asked to allow each site the first time you use it in this conversation. When a site needs the user to sign in, enter a code or approve something, stop and ask them to do it in the browser pane, then continue once they say it's done. Never type passwords or codes yourself. The desktop browser_ tools aren't used here.";
 
 /// Screenshots are for the user to see, never a way for the agent to read the screen.
 const SCREENSHOT: &str = "Only when the user asks to see their screen or a window: takes a screenshot and shows it to them in the chat, here and on their phone. Use window \"screen\" for the whole screen. Never take one to read or check the screen yourself; use snapshot and ocr for that.";

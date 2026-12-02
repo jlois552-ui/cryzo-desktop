@@ -334,6 +334,14 @@ export function createActiveSessionRegion(input: {
     setCursorPosition(promptRef, prompt.cursor() ?? promptLength(prompt.current()))
   }
 
+  // A site this conversation's agent opens, or a preview it starts, shows in the pane while it is on screen.
+  createEffect(() => {
+    const pane = platform.browserPane
+    const id = input.session.data.info()?.id
+    if (!pane || !input.visible() || !id) return
+    onCleanup(pane.onPreview((open) => open.session === id && browserPanel.openAt(open.url)))
+  })
+
   // Notes from the browser pane's annotate mode go to the session on screen, as review comments do.
   createEffect(() => {
     const pane = platform.browserPane

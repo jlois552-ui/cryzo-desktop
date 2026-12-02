@@ -58,7 +58,12 @@ pub enum Operation {
         lines: Option<usize>,
     },
     PreviewStop {},
-    /// The page tools work on the project's running preview in the browser pane.
+    /// Opens a website in the browser pane, after the user allows the site for this session.
+    PageOpen {
+        url: String,
+    },
+    /// The page tools work on the browser pane's page: the project's running preview, or a site
+    /// the user allowed.
     PageRead {},
     PageAct {
         element: String,
@@ -95,6 +100,7 @@ impl Operation {
             Self::Preview { .. }
                 | Self::PreviewLogs { .. }
                 | Self::PreviewStop {}
+                | Self::PageOpen { .. }
                 | Self::PageRead {}
                 | Self::PageAct { .. }
                 | Self::PageErrors {}
@@ -208,6 +214,7 @@ impl Workspace {
             Operation::Preview { .. }
             | Operation::PreviewLogs { .. }
             | Operation::PreviewStop {}
+            | Operation::PageOpen { .. }
             | Operation::PageRead {}
             | Operation::PageAct { .. }
             | Operation::PageErrors {}
