@@ -245,7 +245,9 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
         };
         let href = state[0].as_str().unwrap_or_default();
         // WebView2 shows its own error page when a site can't be reached or its certificate fails.
-        ensure!(!href.starts_with("chrome-error:"), "{}", unreachable(url));
+        if href.starts_with("chrome-error:") {
+            return Err(load_error(&*pane, url).await);
+        }
         let moved = before.as_ref().and_then(Value::as_str) != Some(href);
         if state[1] == "complete"
             && href.starts_with("http")
@@ -257,18 +259,42 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
     let href = evaluate(&*pane, "location.href")
         .await
         .context("the browser pane didn't open; ask the user to show this conversation in Cryzo")?;
-    ensure!(
-        href.as_str().is_some_and(|href| href.starts_with("http")),
-        "{}",
-        unreachable(url)
-    );
+    if !href.as_str().is_some_and(|href| href.starts_with("http")) {
+        return Err(load_error(&*pane, url).await);
+    }
     Ok(())
 }
 
-fn unreachable(url: &str) -> String {
-    format!(
-        "{url} didn't load: the site is down or unreachable, or its HTTPS certificate isn't ready yet. A new custom domain can take a few minutes; try again shortly"
-    )
+/// Why `url` didn't load, as the browser reported it on its error page, like ChatGPT's browser
+/// tool does. The page can still be drawing when it first shows, so its text is read a few times.
+async fn load_error(pane: &dyn PaneHost, url: &str) -> anyhow::Error {
+    let mut text = String::new();
+    for _ in 0..5 {
+        text = evaluate(pane, "document.body ? document.body.innerText : ''")
+            .await
+            .ok()
+            .and_then(|text| text.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        if net_error(&text).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    match net_error(&text) {
+        Some(code) => anyhow::anyhow!("couldn't open {url}. The browser reported: {code}"),
+        None => anyhow::anyhow!("couldn't open {url}; the browser showed its error page"),
+    }
+}
+
+/// The network error code on a browser error page (ERR_NAME_NOT_RESOLVED, or NET::ERR_CERT_DATE_INVALID
+/// on a certificate warning), written as Chromium logs it: net::ERR_….
+fn net_error(text: &str) -> Option<String> {
+    let start = text.find("ERR_")?;
+    let code = text[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+        .collect::<String>();
+    (code.len() > 4).then(|| format!("net::{code}"))
 }
 
 async fn evaluate(pane: &dyn PaneHost, expression: &str) -> Result<Value> {
@@ -717,6 +743,20 @@ mod tests {
         );
         assert_eq!(local_url("see https://vite.dev for docs"), None);
         assert_eq!(local_url("http://localhost:abc"), None);
+    }
+
+    #[test]
+    fn a_failed_load_names_the_browsers_error_code() {
+        assert_eq!(
+            net_error("Hmmm… can't reach this page\nTry:\nERR_NAME_NOT_RESOLVED\nRefresh")
+                .as_deref(),
+            Some("net::ERR_NAME_NOT_RESOLVED")
+        );
+        assert_eq!(
+            net_error("Your connection isn't private\nNET::ERR_CERT_DATE_INVALID").as_deref(),
+            Some("net::ERR_CERT_DATE_INVALID")
+        );
+        assert_eq!(net_error("This page isn't working"), None);
     }
 
     #[test]
