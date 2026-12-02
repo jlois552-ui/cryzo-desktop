@@ -882,6 +882,17 @@ impl Engine {
                 .consume_approval(session, approval, &serde_json::to_value(operation)?)?;
         }
         let thread = self.desktop_thread()?;
+        // The agent runs inside Cryzo. An agent that drove Cryzo's own window reloaded it and
+        // then closed it, ending the conversation the user was watching, so that window is off
+        // limits, including keys sent to it while it is in front.
+        if cryzo_desktop_control::acts(command) {
+            let (probe, command, args) = (thread.clone(), command.clone(), args.clone());
+            let app = tokio::task::spawn_blocking(move || probe.app(&command, args)).await??;
+            ensure!(
+                !app.as_deref().is_some_and(own_process),
+                "that would act on Cryzo itself, where this conversation runs; name another window, or ask the user to do it in Cryzo"
+            );
+        }
         let per_app = settings.approval == cryzo_desktop_control::Approval::PerApp;
         let configured = thread.clone();
         tokio::task::spawn_blocking(move || configured.configure(settings)).await??;
@@ -1582,6 +1593,16 @@ fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>)
     }
     tools.extend(mcp);
     json!(tools)
+}
+
+/// Whether a process name from desktop control is this program, as `Cryzo.exe` or `Cryzo`.
+fn own_process(app: &str) -> bool {
+    let own = std::env::current_exe().ok().and_then(|path| {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())
+    });
+    let app = app.to_lowercase();
+    own.is_some_and(|own| app.trim_end_matches(".exe") == own)
 }
 
 /// In the desktop app, websites open in Cryzo's browser pane, like Claude's and ChatGPT's built-in
