@@ -164,7 +164,13 @@ pub async fn app_domains(app: Option<&str>) -> Result<Value> {
             apps.push(json!({"app":slug,"domains":domains}));
         }
     }
-    Ok(json!({"apps":apps}))
+    // Without the note an agent read the list as all of the user's apps.
+    Ok(match app {
+        Some(_) => json!({"apps":apps}),
+        None => {
+            json!({"apps":apps,"note":"Only published apps that have custom domains are listed."})
+        }
+    })
 }
 
 async fn add_domain(Json(input): Json<Value>) -> ApiResult {
