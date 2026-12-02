@@ -64,7 +64,7 @@ export function AppDomains(props: { slug: string; directory: string; call: Call 
     const records = domain.records.map((record) => `${record.type}  ${record.name}  ${record.value}`).join("\n")
     await tabs.newDraft(
       { server: server.key, directory: props.directory },
-      language.t("domains.ask.prompt", { hostname: domain.hostname, records }),
+      language.t("domains.ask.prompt", { hostname: domain.hostname, app: props.slug, records }),
     )
     dialog.close()
   }

@@ -129,6 +129,44 @@ async fn domains(Json(input): Json<Value>) -> ApiResult {
     Ok(Json(json!({"domains":domains})))
 }
 
+/// The agent's app_domains tool: the custom domains of one published app, or of every one, with
+/// each domain's status, the DNS records a pending one still needs and Cloudflare's problems.
+/// Checking asks Cloudflare to look again, as Check again does, so the agent can finish adding a
+/// domain without reaching for the Publish dialog.
+pub async fn app_domains(app: Option<&str>) -> Result<Value> {
+    let account = remote::account()?;
+    let slugs = match app {
+        Some(app) => vec![app.to_owned()],
+        None => remote::call(
+            reqwest::Method::GET,
+            "apps",
+            Some(account.clone()),
+            Value::Null,
+        )
+        .await?
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|app| app["url"].is_string())
+        .filter_map(|app| app["slug"].as_str().map(str::to_owned))
+        .collect(),
+    };
+    let mut apps = Vec::new();
+    for slug in slugs {
+        let domains = remote::call(
+            reqwest::Method::POST,
+            "apps/domains",
+            Some(account.clone()),
+            json!({"slug":slug}),
+        )
+        .await?;
+        if app.is_some() || domains.as_array().is_some_and(|list| !list.is_empty()) {
+            apps.push(json!({"app":slug,"domains":domains}));
+        }
+    }
+    Ok(json!({"apps":apps}))
+}
+
 async fn add_domain(Json(input): Json<Value>) -> ApiResult {
     let body = json!({"slug":input["slug"],"hostname":input["hostname"]});
     let domain = gateway("apps/domains/add", body).await?;

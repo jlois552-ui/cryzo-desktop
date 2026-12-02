@@ -77,6 +77,10 @@ pub enum Operation {
     /// public, or a publish that would delete live data, gets a Publish card for the user's click
     /// instead, so nothing others can see changes without them.
     Publish {},
+    /// The custom domains of the user's published apps and whether each works yet.
+    AppDomains {
+        app: Option<String>,
+    },
 }
 
 impl Operation {
@@ -221,7 +225,9 @@ impl Workspace {
             | Operation::PageScreenshot {} => {
                 anyhow::bail!("preview tools run in the session runner")
             }
-            Operation::Publish {} => anyhow::bail!("publish runs in the session runner"),
+            Operation::Publish {} | Operation::AppDomains { .. } => {
+                anyhow::bail!("publishing tools run in the session runner")
+            }
             Operation::Websearch { query } => crate::websearch::search(query).await,
             Operation::McpDocs { server, query } => {
                 crate::mcp_marketplace::search(store, server, query).await
@@ -395,6 +401,23 @@ mod tests {
         }
         for command in ["windows", "snapshot", "find", "ocr", "wait_for"] {
             assert!(!operation(command).needs_approval(), "{command}");
+        }
+    }
+
+    #[test]
+    fn checking_domains_names_an_app_or_none_and_needs_no_approval() {
+        for (input, app) in [
+            (
+                json!({"tool":"app_domains","app":"signin-test"}),
+                Some("signin-test"),
+            ),
+            (json!({"tool":"app_domains"}), None),
+        ] {
+            let operation = serde_json::from_value::<Operation>(input).unwrap();
+            assert!(!operation.needs_approval());
+            assert!(
+                matches!(&operation, Operation::AppDomains { app: named } if named.as_deref() == app)
+            );
         }
     }
 }

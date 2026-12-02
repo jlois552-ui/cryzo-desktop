@@ -618,6 +618,9 @@ impl Engine {
                 ready["directory"] = self.store.desktop_state(session)?["info"]["location"]["directory"].clone();
                 return Ok(ready);
             }
+            if let Operation::AppDomains { app } = &operation {
+                return crate::publish::app_domains(app.as_deref()).await;
+            }
             if operation.is_market() {
                 return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=self.market_tool(session,call_id,&operation,approval.as_deref())=>result};
             }
@@ -1563,6 +1566,12 @@ fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>)
             "List Cryzo Marketing posts in the next number of days",
             json!({"days":{"type":"integer","minimum":1,"maximum":90}}),
             vec!["days"],
+        ),
+        (
+            "app_domains",
+            "Check the custom domains of the user's published apps, the way Check again does in Publish: each domain's status (active, or pending with the DNS records it still needs and Cloudflare's problems). Checking also asks Cloudflare to look at a pending domain again, so after adding its DNS records, check until it is active. Without app, checks every published app",
+            json!({"app":{"type":"string","description":"The app's address name, like my-app for my-app.cryzo.dev; omit to check every app"}}),
+            vec![],
         ),
         (
             "market_post",
