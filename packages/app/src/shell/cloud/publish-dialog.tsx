@@ -250,7 +250,7 @@ export function DialogPublish(props: { directory: string }) {
                   <Show when={state.manage === app.slug}>
                     <div class="flex flex-col gap-3">
                       <Show when={app.url}>
-                        <AppDomains slug={app.slug} call={call} />
+                        <AppDomains slug={app.slug} directory={props.directory} call={call} />
                         <AppSecrets slug={app.slug} call={call} />
                         <div class="flex flex-col gap-1.5 rounded-lg border border-v2-border-border-base p-3">
                           <p class="text-[12px] leading-4 text-v2-text-text-muted">

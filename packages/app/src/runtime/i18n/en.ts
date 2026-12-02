@@ -1148,6 +1148,9 @@ export const dict = {
   "domains.records":
     "Add these records where you manage this domain's DNS, then check again. It usually takes a few minutes, and the HTTPS certificate follows on its own.",
   "domains.check": "Check again",
+  "domains.ask": "Ask Cryzo to add them",
+  "domains.ask.prompt":
+    "Add these DNS records for {{hostname}} where its DNS is managed. Find out which provider that is from a WHOIS lookup of the registrar as well as the nameservers, since nameservers alone can mislead (Google's are used by both Google Cloud DNS and Squarespace Domains). Open that provider in the browser, and add each record exactly as shown. Don't change or delete any other records. If the provider needs me to sign in or enter a code, stop and ask me. When they're added, check with a DNS lookup that they're live and tell me, so I can press Check again in Publish.\n\n{{records}}",
   "domains.copy": "Copy",
   "domains.copied": "Copied",
   "domains.remove": "Remove",

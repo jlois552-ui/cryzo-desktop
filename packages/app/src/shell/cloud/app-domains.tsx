@@ -1,9 +1,12 @@
 import { createResource, createSignal, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { TextField } from "@opencode/ui/text-field"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useServer } from "@/runtime/server/current"
+import { useTabs } from "@/shell/tabs/tabs"
 
 type Call = (
   path: "apps/domains" | "apps/domains/add" | "apps/domains/remove",
@@ -20,9 +23,14 @@ type Domain = {
 /**
  * A published app's own domains, like ChatGPT Sites' "Add domain": the user enters a domain, adds the
  * DNS records shown, and checks again until it is active. The HTTPS certificate is issued on its own.
+ * Like ChatGPT's "ask ChatGPT to do it", the agent can add the records instead: Ask Cryzo opens a new
+ * chat in the app's folder with the request ready to send.
  */
-export function AppDomains(props: { slug: string; call: Call }) {
+export function AppDomains(props: { slug: string; directory: string; call: Call }) {
   const language = useLanguage()
+  const server = useServer()
+  const tabs = useTabs()
+  const dialog = useDialog()
   const [state, setState] = createStore({ hostname: "", busy: false, error: "", confirm: "" })
   const [domains, { refetch }] = createResource(
     () => props.slug,
@@ -50,6 +58,15 @@ export function AppDomains(props: { slug: string; call: Call }) {
   const add = async () => {
     const added = await run(() => props.call("apps/domains/add", { slug: props.slug, hostname: state.hostname }))
     if (added) setState("hostname", "")
+  }
+
+  const ask = async (domain: Domain) => {
+    const records = domain.records.map((record) => `${record.type}  ${record.name}  ${record.value}`).join("\n")
+    await tabs.newDraft(
+      { server: server.key, directory: props.directory },
+      language.t("domains.ask.prompt", { hostname: domain.hostname, records }),
+    )
+    dialog.close()
   }
 
   return (
@@ -104,6 +121,9 @@ export function AppDomains(props: { slug: string; call: Call }) {
               <For each={domain.problems}>
                 {(problem) => <p class="text-[12px] leading-4 text-v2-text-text-muted">{problem}</p>}
               </For>
+              <Button size="small" variant="neutral" disabled={state.busy} onClick={() => void ask(domain)}>
+                {language.t("domains.ask")}
+              </Button>
               <Button
                 size="small"
                 variant="ghost-muted"
