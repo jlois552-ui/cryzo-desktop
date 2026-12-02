@@ -292,6 +292,31 @@ pub async fn page_read(engine: &Engine) -> Result<String> {
         &mut |backend| format!("e{backend}"),
         PAGE_LINES,
     )?;
+    // The page's tree stops at an iframe. Frames on the same site, such as a sign-in dialog, are
+    // read by their frame ID and act like the rest of the page; others can't be read from here.
+    let frames = pane.cdp("Page.getFrameTree", json!({})).await?;
+    for (url, frame) in child_frames(&frames["frameTree"]) {
+        if lines.len() >= PAGE_LINES {
+            break;
+        }
+        let Ok(tree) = pane
+            .cdp("Accessibility.getFullAXTree", json!({"frameId":frame}))
+            .await
+        else {
+            continue;
+        };
+        let Ok((inner, _)) = cryzo_desktop_control::ax::snapshot(
+            &tree,
+            &mut |backend| format!("e{backend}"),
+            PAGE_LINES - lines.len(),
+        ) else {
+            continue;
+        };
+        if !inner.is_empty() {
+            lines.push(format!("  frame {url}:"));
+            lines.extend(inner.into_iter().map(|line| format!("  {line}")));
+        }
+    }
     if lines.len() >= PAGE_LINES {
         lines.push("  … cut off at the line budget; scroll with page_act to read further".into());
     }
@@ -302,6 +327,23 @@ pub async fn page_read(engine: &Engine) -> Result<String> {
         page[1].as_str().unwrap_or_default(),
         lines.join("\n")
     ))
+}
+
+/// The frames inside a `Page.getFrameTree` frame, at any depth, as (address, frame ID), leaving out
+/// empty ones such as about:blank.
+fn child_frames(tree: &Value) -> Vec<(String, String)> {
+    tree["childFrames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|child| {
+            let url = child["frame"]["url"].as_str().unwrap_or_default();
+            let id = child["frame"]["id"].as_str().unwrap_or_default();
+            let own = (url.starts_with("http") && !id.is_empty())
+                .then(|| (url.to_owned(), id.to_owned()));
+            own.into_iter().chain(child_frames(child))
+        })
+        .collect()
 }
 
 /// Acts on element `element` (an ID from page_read) with real input events, as a user would:
@@ -334,76 +376,131 @@ pub async fn page_act(
         )
     };
     let _ = pane.cdp("DOM.scrollIntoViewIfNeeded", node.clone()).await;
-    match action {
-        "click" => match center(&*pane, &node).await {
-            Some((x, y)) => {
-                for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-                    pane.cdp(
-                        "Input.dispatchMouseEvent",
-                        json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}),
-                    )
-                    .await?;
-                }
-            }
-            // Elements without a box (zero-sized, behind a menu) still take a DOM click.
-            None => {
-                call("function(){ this.click() }", json!([])).await?;
-            }
-        },
-        "type" => {
-            let text = text.context("type needs text")?;
-            // Clear the field so the text replaces it, then insert it the way typing would, so
-            // page frameworks see normal input events.
-            call(
+    let acted = async {
+        match action {
+            "click" => click(&*pane, &node).await?,
+            "type" => {
+                let text = text.context("type needs text")?;
+                // Clear the field so the text replaces it, then insert it the way typing would, so
+                // page frameworks see normal input events.
+                call(
                 "function(){ this.focus(); if ('value' in this) { this.value = ''; this.dispatchEvent(new Event('input', {bubbles: true})) } else if (this.isContentEditable) { this.textContent = '' } }",
                 json!([]),
             )
             .await?;
-            pane.cdp("DOM.focus", node).await?;
-            pane.cdp("Input.insertText", json!({"text":text})).await?;
-        }
-        "select" => {
-            let text = text.context("select needs the option's text")?;
-            let picked = call(
+                pane.cdp("DOM.focus", node).await?;
+                pane.cdp("Input.insertText", json!({"text":text})).await?;
+            }
+            "select" => {
+                let text = text.context("select needs the option's text")?;
+                let picked = call(
                 "function(v){ const o = [...(this.options || [])].find(o => o.text.trim() === v || o.value === v); if (!o) return false; this.value = o.value; this.dispatchEvent(new Event('input', {bubbles: true})); this.dispatchEvent(new Event('change', {bubbles: true})); return true }",
                 json!([{"value":text}]),
             )
             .await?;
-            ensure!(
-                picked["result"]["value"] == json!(true),
-                "no option {text:?} in {element}"
-            );
-        }
-        "press" => {
-            let key = text.unwrap_or("Enter");
-            let (virtual_key, typed) = match key {
-                "Enter" => (13, "\r"),
-                "Tab" => (9, ""),
-                "Escape" => (27, ""),
-                "Backspace" => (8, ""),
-                "ArrowDown" => (40, ""),
-                "ArrowUp" => (38, ""),
-                _ => bail!("press supports Enter, Tab, Escape, Backspace, ArrowDown and ArrowUp"),
-            };
-            pane.cdp("DOM.focus", node).await?;
-            for kind in ["keyDown", "keyUp"] {
-                let typed = if kind == "keyDown" { typed } else { "" };
-                pane.cdp(
+                // Most sites draw their own dropdowns instead of a <select>: open it and click the
+                // option with that text, as a user would.
+                if picked["result"]["value"] != json!(true) {
+                    click(&*pane, &node).await?;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let option = option_named(&*pane, text)
+                        .await?
+                        .with_context(|| format!("no option {text:?} in {element}"))?;
+                    click(&*pane, &json!({"backendNodeId":option})).await?;
+                }
+            }
+            "press" => {
+                let key = text.unwrap_or("Enter");
+                let (virtual_key, typed) = match key {
+                    "Enter" => (13, "\r"),
+                    "Tab" => (9, ""),
+                    "Escape" => (27, ""),
+                    "Backspace" => (8, ""),
+                    "ArrowDown" => (40, ""),
+                    "ArrowUp" => (38, ""),
+                    _ => {
+                        bail!("press supports Enter, Tab, Escape, Backspace, ArrowDown and ArrowUp")
+                    }
+                };
+                pane.cdp("DOM.focus", node).await?;
+                for kind in ["keyDown", "keyUp"] {
+                    let typed = if kind == "keyDown" { typed } else { "" };
+                    pane.cdp(
                     "Input.dispatchKeyEvent",
                     json!({"type":kind,"key":key,"code":key,"windowsVirtualKeyCode":virtual_key,"text":typed}),
                 )
                 .await?;
+                }
             }
+            "scroll_into_view" => {}
+            _ => bail!("action must be click, type, select, press or scroll_into_view"),
         }
-        "scroll_into_view" => {}
-        _ => bail!("action must be click, type, select, press or scroll_into_view"),
-    }
+        anyhow::Ok(())
+    };
+    // A page that re-renders replaces its elements, and the browser then answers only
+    // "The parameter is incorrect."
+    acted.await.map_err(|error| {
+        if error.to_string().contains("parameter is incorrect") {
+            anyhow::anyhow!(
+                "{element} changed since page_read; call page_read again for its new ID"
+            )
+        } else {
+            error
+        }
+    })?;
     tokio::time::sleep(Duration::from_millis(400)).await;
     let url = evaluate(&*pane, "location.href").await?;
     Ok(format!(
         "Done. The page is at {}. Call page_read to see the result.",
         url.as_str().unwrap_or_default()
     ))
+}
+
+/// Clicks an element with a real mouse click in its middle. One without a box (zero-sized, behind
+/// a menu) still takes a DOM click.
+async fn click(pane: &dyn PaneHost, node: &Value) -> Result<()> {
+    if let Some((x, y)) = center(pane, node).await {
+        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            pane.cdp(
+                "Input.dispatchMouseEvent",
+                json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}),
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+    let object = pane.cdp("DOM.resolveNode", node.clone()).await?;
+    pane.cdp(
+        "Runtime.callFunctionOn",
+        json!({"objectId":object["object"]["objectId"],"functionDeclaration":"function(){ this.click() }"}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The backend node ID of a visible option, menu item or list item named `text`, as an open
+/// dropdown shows it.
+async fn option_named(pane: &dyn PaneHost, text: &str) -> Result<Option<i64>> {
+    let tree = pane.cdp("Accessibility.getFullAXTree", json!({})).await?;
+    let wanted = text.trim().to_lowercase();
+    Ok(tree["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| node["ignored"] != json!(true))
+        .filter(|node| {
+            matches!(
+                node["role"]["value"].as_str(),
+                Some("option" | "menuitem" | "menuitemradio" | "listitem" | "treeitem")
+            )
+        })
+        .find(|node| {
+            node["name"]["value"]
+                .as_str()
+                .map(|name| name.trim().to_lowercase())
+                == Some(wanted.clone())
+        })
+        .and_then(|node| node["backendDOMNodeId"].as_i64()))
 }
 
 /// The middle of an element's content box in the page's CSS pixels, where a click lands.
@@ -608,6 +705,29 @@ mod tests {
         );
         assert_eq!(local_url("see https://vite.dev for docs"), None);
         assert_eq!(local_url("http://localhost:abc"), None);
+    }
+
+    #[test]
+    fn frames_are_found_at_any_depth_without_empty_ones() {
+        let tree = json!({"frame":{"id":"top","url":"https://account.squarespace.com/"},"childFrames":[
+            {"frame":{"id":"f1","url":"https://login.squarespace.com/reauthenticate"},"childFrames":[
+                {"frame":{"id":"f2","url":"about:blank"}},
+                {"frame":{"id":"f3","url":"https://www.google.com/recaptcha"}},
+            ]},
+        ]});
+        assert_eq!(
+            child_frames(&tree),
+            [
+                (
+                    "https://login.squarespace.com/reauthenticate".to_owned(),
+                    "f1".to_owned()
+                ),
+                (
+                    "https://www.google.com/recaptcha".to_owned(),
+                    "f3".to_owned()
+                ),
+            ]
+        );
     }
 
     #[test]
