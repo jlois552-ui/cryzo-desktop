@@ -47,6 +47,12 @@ function host(url: string) {
   return match?.[1] ?? clip(url)
 }
 
+/** Whether a page tool's result came from a website rather than the app's local preview, by the address it names. */
+function website(output: string | undefined) {
+  const url = output?.match(/https?:\/\/[^\s)]+/)?.[0]
+  return !!url && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url)
+}
+
 /** One line saying what a computer-use call did, in the words a person would use. */
 export function computerStep(i18n: UiI18n, name: string, input: Input | undefined, output: string | undefined) {
   const args = computerArgs(input)
@@ -114,9 +120,15 @@ export function computerStep(i18n: UiI18n, name: string, input: Input | undefine
       return i18n.t("ui.computer.browserTabs")
     case "browser_capture":
       return i18n.t("ui.computer.browserCapture")
+    case "page_open":
+      return i18n.t("ui.computer.browserOpened", { site: host(text(args.url)) })
     case "page_read":
-      return i18n.t("ui.computer.previewRead")
+      return website(output) ? i18n.t("ui.computer.browserRead") : i18n.t("ui.computer.previewRead")
     case "page_act":
+      if (website(output))
+        return action === "type"
+          ? i18n.t("ui.computer.browserTyped", { target })
+          : i18n.t("ui.computer.browserClicked", { target })
       return action === "type" ? i18n.t("ui.computer.previewTyped") : i18n.t("ui.computer.previewClicked")
     case "page_errors":
       return i18n.t("ui.computer.previewErrors")

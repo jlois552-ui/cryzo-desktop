@@ -29,7 +29,9 @@ describe("computerStep", () => {
     ["desktop_launch", desktop("launch", { app: "C:\\Windows\\calc.exe" }), undefined, "Opened calc.exe"],
     ["desktop_batch", desktop("batch", { steps: [{}, {}, {}, {}] }), undefined, "Did 4 steps"],
     ["desktop_browser_open", desktop("browser_open", { url: "https://example.com/a?b" }), undefined, "Opened example.com"],
-    ["page_read", {}, undefined, "Read the preview"],
+    ["page_read", {}, 'My app (http://localhost:5173/)\n  [e1] heading "My app"', "Read the preview"],
+    ["page_open", { url: "https://account.squarespace.com/domains" }, undefined, "Opened account.squarespace.com"],
+    ["page_read", {}, 'DNS Settings (https://account.squarespace.com/dns)\n  [e1] heading "DNS"', "Read the web page"],
     ["preview", { program: "npm", args: ["run", "dev"] }, undefined, "Started the dev server"],
   ] as const)("%s reads as a plain line", (name, input, output, expected) => {
     expect(computerStep(i18n, name, input, output)).toBe(expected)
