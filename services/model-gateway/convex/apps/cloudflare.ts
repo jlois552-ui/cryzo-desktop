@@ -337,6 +337,8 @@ export const exportData = internalAction({
 /** Where users point their domain. It is the zone's fallback origin; see `setupDomains`. */
 const target = () => process.env.APP_DOMAIN_TARGET?.trim() || `domains.${config().domain}`
 
+const SSL = { method: "http", type: "dv", settings: { min_tls_version: "1.2" } }
+
 type CustomHostname = {
   status?: string
   verification_errors?: string[]
@@ -379,7 +381,7 @@ export const addDomain = internalAction({
       throw new Error(`An app can have up to ${MAX_DOMAINS} domains. Remove one first.`)
     const created = (await cloudflare(`/zones/${settings.zone}/custom_hostnames`, {
       method: "POST",
-      ...json({ hostname, ssl: { method: "http", type: "dv", settings: { min_tls_version: "1.2" } } }),
+      ...json({ hostname, ssl: SSL }),
     })) as CustomHostname & { id: string }
     // Without its route the domain would reach no app, so it isn't kept.
     const route = await cloudflare(`/zones/${settings.zone}/workers/routes`, {
@@ -400,7 +402,11 @@ export const addDomain = internalAction({
   },
 })
 
-/** The app's domains with their current state from Cloudflare. */
+/**
+ * The app's domains with their current state from Cloudflare. A domain still waiting on validation
+ * is sent back for it: Cloudflare checks a waiting domain less and less often, so one whose
+ * DNS records were added hours later could otherwise stay pending long after they're right.
+ */
 export const domains = internalAction({
   args: { user: v.string(), slug: v.string() },
   handler: async (ctx, args): Promise<Domain[]> => {
@@ -409,7 +415,13 @@ export const domains = internalAction({
     const rows = await ctx.runQuery(internal.apps.store.domains, { slug: args.slug })
     return Promise.all(
       rows.map(async (row) => {
-        const result = (await cloudflare(`/zones/${settings.zone}/custom_hostnames/${row.hostnameId}`)) as CustomHostname
+        const path = `/zones/${settings.zone}/custom_hostnames/${row.hostnameId}`
+        const current = (await cloudflare(path)) as CustomHostname
+        // Only while validation is what it waits on: a certificate already issuing would start over.
+        const waiting = current.status !== "active" || current.ssl?.status === "pending_validation"
+        const result = (
+          waiting ? await cloudflare(path, { method: "PATCH", ...json({ ssl: SSL }) }) : current
+        ) as CustomHostname
         const domain = describe(row.hostname, result)
         if ((domain.status === "active") !== row.active)
           await ctx.runMutation(internal.apps.store.setDomain, { hostname: row.hostname, active: domain.status === "active" })
