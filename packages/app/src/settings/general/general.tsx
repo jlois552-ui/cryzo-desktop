@@ -279,6 +279,18 @@ export const SettingsGeneral: Component<{ server?: ServerConnection.Any }> = (pr
 
         <FollowUpBehaviorSetting />
 
+        <SettingsRow
+          title={language.t("settings.experimental.row.showMarketing.title")}
+          description={language.t("settings.experimental.row.showMarketing.description")}
+        >
+          <div data-action="settings-show-marketing">
+            <Switch
+              checked={settings.general.showMarketing()}
+              onChange={(checked) => settings.general.setShowMarketing(checked)}
+            />
+          </div>
+        </SettingsRow>
+
         <Show when={desktop() && props.server}>
           {(server) => (
           <SettingsRow title={language.t("import.title")} description={language.t("import.description")}>

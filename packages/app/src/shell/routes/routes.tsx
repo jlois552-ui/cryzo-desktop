@@ -82,7 +82,7 @@ export function AppRoutes() {
   )
 }
 
-// Marketing opens only when Settings > Experimental turns it on; otherwise a saved /market URL lands on Home.
+// Marketing opens only when Settings > Preferences turns it on; otherwise a saved /market URL lands on Home.
 function MarketGate() {
   const settings = useSettings()
 

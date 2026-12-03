@@ -124,10 +124,11 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     keywords: "model picker selector switcher redesign",
   },
   {
-    tab: "experimental",
+    tab: "general",
     label: "settings.experimental.row.showMarketing.title",
     target: "settings-show-marketing",
     description: "settings.experimental.row.showMarketing.description",
+    section: "settings.general.section.general",
     keywords: "marketing social posts calendar",
   },
   {
