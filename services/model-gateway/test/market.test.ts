@@ -469,6 +469,21 @@ test("reconnecting or selecting a different destination invalidates cached analy
   expect(await t.query(internal.market.store.analytics, key)).toBeNull()
 })
 
+test("analytics not refreshed for 30 days are deleted", async () => {
+  const t = await setup()
+  const stale = { user: "alice", connectedAccountId: "youtube:1", days: 30 }
+  const recent = { ...stale, days: 7 }
+  await t.mutation(internal.market.store.saveAnalytics, { ...stale, data: { metrics: [] } })
+  await t.run(async (ctx) => {
+    const row = await ctx.db.query("marketAnalytics").first()
+    await ctx.db.patch(row!._id, { updatedAt: Date.now() - 31 * 24 * 60 * 60_000 })
+  })
+  await t.mutation(internal.market.store.saveAnalytics, { ...recent, data: { metrics: [] } })
+  await t.mutation(internal.market.store.pruneAnalytics, {})
+  expect(await t.query(internal.market.store.analytics, stale)).toBeNull()
+  expect(await t.query(internal.market.store.analytics, recent)).not.toBeNull()
+})
+
 describe("LinkedIn analytics", () => {
   const originalEnabled = process.env.LINKEDIN_MEMBER_ANALYTICS_ENABLED
   const originalPending = process.env.MARKET_PENDING

@@ -718,6 +718,20 @@ export const analytics = internalQuery({
       .unique(),
 })
 
+/** YouTube's API policy allows keeping API data for at most 30 days, so reports not refreshed since then are deleted. */
+export const pruneAnalytics = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const cutoff = Date.now() - 30 * 24 * 60 * 60_000
+    const rows = await ctx.db
+      .query("marketAnalytics")
+      .filter((q) => q.lt(q.field("updatedAt"), cutoff))
+      .take(500)
+    await Promise.all(rows.map((row) => ctx.db.delete(row._id)))
+    return null
+  },
+})
+
 export const saveAnalytics = internalMutation({
   args: { user: v.string(), connectedAccountId: v.string(), days: v.number(), data: v.any() },
   handler: async (ctx, args) => {
