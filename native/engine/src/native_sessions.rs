@@ -375,7 +375,11 @@ impl Engine {
                     plan,
                     desktop,
                     vision,
-                    crate::mcp_marketplace::definition(&self.store)?,
+                    if plan {
+                        Vec::new()
+                    } else {
+                        crate::mcp::definitions(self).await
+                    },
                 ),
                 self.pane.get().is_some(),
             );
@@ -427,7 +431,11 @@ impl Engine {
                         plan,
                         desktop,
                         vision,
-                        crate::mcp_marketplace::definition(&self.store)?,
+                        if plan {
+                            Vec::new()
+                        } else {
+                            crate::mcp::definitions(self).await
+                        },
                     ),
                     self.pane.get().is_some(),
                 );
@@ -586,6 +594,8 @@ impl Engine {
         let parsed = serde_json::from_str::<Value>(arguments).and_then(|mut input| {
             if let Some(command) = name.strip_prefix("desktop_") {
                 input = json!({"tool":"desktop","command":command,"args":input});
+            } else if name.starts_with("mcp__") {
+                input = json!({"tool":"mcp","name":name,"arguments":input});
             } else {
                 input["tool"] = json!(name);
             }
@@ -605,7 +615,8 @@ impl Engine {
         let outcome=async {
             let operation=parsed.context("invalid tool arguments")?;
             ensure!(!plan || !(operation.needs_approval() || matches!(operation, Operation::Publish {})),"plan mode cannot change files or run commands");
-            let approval=if operation.needs_approval() && !self.desktop_preapproved(session,&operation).await? {Some(self.ask_permission(session,message,call_id,&operation,cancel.clone()).await?)}else{None};
+            let allowed=matches!(&operation, Operation::Mcp{name,..} if crate::mcp::allowed(self,session,name));
+            let approval=if operation.needs_approval() && !allowed && !self.desktop_preapproved(session,&operation).await? {Some(self.ask_permission(session,message,call_id,&operation,cancel.clone()).await?)}else{None};
             if operation.is_desktop() {
                 return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=self.desktop_tool(session,&operation,approval.as_deref())=>result};
             }
@@ -620,6 +631,12 @@ impl Engine {
             }
             if let Operation::AppDomains { app } = &operation {
                 return crate::publish::app_domains(app.as_deref()).await;
+            }
+            if let Operation::Mcp { name, arguments } = &operation {
+                if let Some(approval) = approval.as_deref() {
+                    self.store.consume_approval(session, approval, &serde_json::to_value(&operation)?)?;
+                }
+                return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=crate::mcp::call(self,name,arguments)=>result};
             }
             if operation.is_market() {
                 return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=self.market_tool(session,call_id,&operation,approval.as_deref())=>result};
@@ -642,7 +659,9 @@ impl Engine {
                 let content = match output {
                     Value::String(text) => json!([{"type":"text","text":text}]),
                     Value::Object(mut output)
-                        if name == "page_screenshot" || name == "desktop_screenshot" =>
+                        if name == "page_screenshot"
+                            || name == "desktop_screenshot"
+                            || name.starts_with("mcp__") =>
                     {
                         output.remove("parts").unwrap_or_else(|| json!([]))
                     }
@@ -793,6 +812,14 @@ impl Engine {
                 let command = operation["command"].as_str().unwrap_or_default().to_owned();
                 let args = operation["args"].clone();
                 tokio::task::spawn_blocking(move || thread.describe(&command, args)).await??
+            }
+            Some("mcp") => {
+                crate::mcp::describe(
+                    self,
+                    operation["name"].as_str().unwrap_or_default(),
+                    &operation["arguments"],
+                )
+                .await
             }
             // The command as the user would type it, not as JSON.
             Some("shell" | "preview") => std::iter::once(&operation["program"])
@@ -1474,7 +1501,12 @@ fn keep_recent_images(conversation: &mut [Value], keep: usize) {
 /// Model calls in one run before Cryzo pauses it as a runaway loop.
 const MAX_STEPS: usize = 500;
 
-fn tool_definitions(plan: bool, desktop: bool, vision: bool, mcp: Option<Value>) -> Value {
+fn tool_definitions(
+    plan: bool,
+    desktop: bool,
+    vision: bool,
+    mcp: impl IntoIterator<Item = Value>,
+) -> Value {
     let specs = [
         (
             "read",
@@ -2102,8 +2134,8 @@ async fn reply_permission(
 ) -> Result<StatusCode, ApiError> {
     let decision = input["decision"]
         .as_str()
-        .filter(|d| ["once", "reject"].contains(d))
-        .ok_or_else(|| error("approve this exact operation once or reject it"))?;
+        .filter(|d| ["once", "always", "reject"].contains(d))
+        .ok_or_else(|| error("approve this exact operation once or always, or reject it"))?;
     let mut pending = engine.permissions.lock().await;
     let permission = pending
         .get(&request)
@@ -2111,12 +2143,19 @@ async fn reply_permission(
     if permission.request["sessionID"] != id {
         return Err(error("permission belongs to another session"));
     }
+    let allowed = decision != "reject";
     engine
         .store
-        .decide(&id, &permission.approval, decision == "once")
+        .decide(&id, &permission.approval, allowed)
         .map_err(error)?;
     let permission = pending.remove(&request).unwrap();
-    let _ = permission.reply.send(decision == "once");
+    // "Allow always" lets an MCP tool run for the rest of the conversation; anything else is
+    // approved once, since its approval is bound to the exact operation.
+    let operation = &permission.request["metadata"]["operation"];
+    if decision == "always" && operation["tool"] == "mcp" {
+        crate::mcp::allow(&engine, &id, operation["name"].as_str().unwrap_or_default());
+    }
+    let _ = permission.reply.send(allowed);
     engine.emit(crate::desktop_api::event(
         "permission.replied",
         json!({"sessionID":id,"requestID":request,"reply":decision}),

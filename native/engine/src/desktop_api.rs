@@ -22,7 +22,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
     let cloud = crate::cloud::router(engine.clone());
     let publish = crate::publish::router(engine.clone());
     let import = crate::session_import::router(engine.clone());
-    let mcp_marketplace = crate::mcp_marketplace::router(engine.clone());
+    let mcp = crate::mcp::router(engine.clone());
     Router::new()
         .route("/api/info", get(info))
         .route("/api/location", get(location))
@@ -54,7 +54,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .merge(acp)
         .merge(claude)
         .merge(market)
-        .merge(mcp_marketplace)
+        .merge(mcp)
         .merge(cloud)
         .merge(publish)
         .merge(crate::starter::router())

@@ -28,9 +28,11 @@ pub enum Operation {
     Websearch {
         query: String,
     },
-    McpDocs {
-        server: String,
-        query: String,
+    /// A tool of an MCP server the user installed, by the name the model sees
+    /// (`mcp__{server}__{tool}`). It runs in the session runner.
+    Mcp {
+        name: String,
+        arguments: Value,
     },
     /// Marketing tools run against Cryzo cloud in the session runner, not in the workspace.
     MarketChannels {},
@@ -91,6 +93,7 @@ impl Operation {
                 | Self::Shell { .. }
                 | Self::Preview { .. }
                 | Self::MarketPost { schedule: true, .. }
+                | Self::Mcp { .. }
         ) || matches!(self, Self::Desktop { command, .. } if cryzo_desktop_control::acts(command))
     }
 
@@ -229,9 +232,7 @@ impl Workspace {
                 anyhow::bail!("publishing tools run in the session runner")
             }
             Operation::Websearch { query } => crate::websearch::search(query).await,
-            Operation::McpDocs { server, query } => {
-                crate::mcp_marketplace::search(store, server, query).await
-            }
+            Operation::Mcp { .. } => anyhow::bail!("MCP tools run in the session runner"),
             Operation::Diff => {
                 self.process(
                     "git",
