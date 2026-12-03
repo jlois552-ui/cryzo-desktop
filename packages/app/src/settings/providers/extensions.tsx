@@ -72,7 +72,7 @@ export const SettingsExtensions: Component<{
           </Tabs.List>
 
           <Tabs.Content value="mcps">
-            <McpMarketplace />
+            <McpMarketplace directory={props.directory} />
           </Tabs.Content>
 
           <Tabs.Content value="plugins">

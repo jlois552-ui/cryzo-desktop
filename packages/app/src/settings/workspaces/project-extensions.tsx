@@ -1,5 +1,4 @@
 import { Icon } from "@opencode/ui/icon"
-import { Switch } from "@opencode/ui/switch"
 import { Tabs } from "@opencode/ui/tabs"
 import { Button } from "@opencode/ui/button"
 import { useQuery } from "@tanstack/solid-query"
@@ -15,7 +14,6 @@ import {
   type JSX,
 } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useMcpToggle } from "@/providers/connect/mcp"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
@@ -24,6 +22,7 @@ import { ExternalLink } from "@/runtime/platform/external-link"
 import { ProjectFolderMissing } from "./project-folder-missing"
 import { configuredLanguageServers } from "./project-lsp"
 import { SettingsList } from "@/settings/list"
+import { McpMarketplace } from "@/settings/providers/mcp-marketplace"
 import "./project.css"
 
 type SkillItem = {
@@ -219,35 +218,12 @@ export const ProjectSettingsExtensions: Component<{
   const serverSDK = useServerSDK()
   const directorySDK = useWorkspaceLocation()
   const data = useData()
-  const toggleMcp = useMcpToggle(() => directorySDK().directory)
 
   createEffect(() => {
     if (serverSDK.connection.status() !== "connected") return
     const ref = { directory: directorySDK().directory }
-    void Promise.all([
-      data.location.mcp.server.sync(),
-      data.location.skill.sync(),
-      data.location.mcp.server.sync(ref),
-      data.location.skill.sync(ref),
-    ]).catch(() => undefined)
+    void Promise.all([data.location.skill.sync(), data.location.skill.sync(ref)]).catch(() => undefined)
   })
-
-  const globalMcpNames = createMemo(() =>
-    [...new Set((data.location.mcp.server.list() ?? []).map((server) => server.name))].sort(),
-  )
-
-  const projectMcpNames = createMemo(() => {
-    const shared = new Set(globalMcpNames())
-
-    return (data.location.mcp.server.list({ directory: directorySDK().directory }) ?? [])
-      .map((server) => server.name)
-      .filter((name) => !shared.has(name))
-      .sort()
-  })
-
-  const mcpEnabled = (name: string) =>
-    data.location.mcp.server.list({ directory: directorySDK().directory })?.find((server) => server.name === name)
-      ?.status.status === "connected"
 
   // Reading `.latest` rethrows a failed fetch, such as the project's plugin list after its folder is deleted, so these
   // lists fall back to empty instead of crashing the page.
@@ -289,26 +265,6 @@ export const ProjectSettingsExtensions: Component<{
     )
   })
 
-  const mcpRows = (items: string[]) => (
-    <For each={items}>
-      {(name) => (
-        <ExtensionRow icon="mcp" name={name}>
-          <Switch
-            checked={mcpEnabled(name)}
-            disabled={toggleMcp.isPending && toggleMcp.variables === name}
-            hideLabel
-            onChange={() => {
-              if (toggleMcp.isPending) return
-              toggleMcp.mutate(name)
-            }}
-          >
-            {name}
-          </Switch>
-        </ExtensionRow>
-      )}
-    </For>
-  )
-
   const pluginRows = (items: string[]) => <For each={items}>{(name) => <ExtensionRow icon="cube" name={name} />}</For>
 
   const skillRows = (items: SkillItem[]) => (
@@ -346,17 +302,7 @@ export const ProjectSettingsExtensions: Component<{
           </Tabs.List>
 
           <Tabs.Content value="mcps">
-            <div class="project-settings-extension-section">
-              <ProjectSectionHeader
-                kind="mcps"
-                empty={projectMcpNames().length === 0}
-                action={<span>{language.t("settings.extensions.manageConfig")}</span>}
-              />
-              <Show when={projectMcpNames().length > 0}>
-                <ExtensionCard>{mcpRows(projectMcpNames())}</ExtensionCard>
-              </Show>
-              <SharedSection count={globalMcpNames().length}>{mcpRows(globalMcpNames())}</SharedSection>
-            </div>
+            <McpMarketplace directory={directorySDK().directory} />
           </Tabs.Content>
 
           <Tabs.Content value="plugins">

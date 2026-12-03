@@ -17,6 +17,7 @@ type FetchEvent =
 declare global {
   interface Window {
     cryzoPort: MessagePort
+    cryzoLinks?: string[]
   }
 }
 
@@ -39,6 +40,7 @@ export async function initializeNativeDesktop() {
   let events: number | undefined
   const caption = installNativeChrome()
   await listen<DesktopEvent>("cryzo:desktop", ({ payload }) => {
+    if (payload._tag === "DeepLinksOpened") deliverLinks(payload.urls as string[])
     caption(payload)
     pane.event(payload)
     if (events !== undefined) channel.port1.postMessage({ _tag: "Chunk", requestId: events, values: [payload] })
@@ -74,6 +76,7 @@ export async function initializeNativeDesktop() {
     )
   }
   channel.port1.start()
+  void invoke<string[]>("deep_links").then(deliverLinks)
   const browserFetch = window.fetch.bind(window)
   const origin = new URL(bootstrap.url).origin
   installNativeSockets(origin)
@@ -82,6 +85,13 @@ export async function initializeNativeDesktop() {
     if (new URL(request.url).origin !== origin) return browserFetch(request)
     return nativeFetch(request)
   }
+}
+
+/** Hands cryzo:// links to the interface, which takes them from the queue once it is ready. */
+function deliverLinks(urls: string[]) {
+  if (!urls.length) return
+  window.cryzoLinks = [...(window.cryzoLinks ?? []), ...urls]
+  window.dispatchEvent(new Event("cryzo:links"))
 }
 
 async function nativeFetch(request: Request): Promise<Response> {

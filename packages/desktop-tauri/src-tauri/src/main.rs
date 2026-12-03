@@ -11,9 +11,21 @@ use desktop::{native_socket_close, native_socket_open, native_socket_send};
 
 use cryzo_engine::{credentials::Credentials, service::Engine, tools::Operation};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
+
+/// cryzo:// links that arrived before the interface could take them, such as the link that
+/// started Cryzo.
+#[derive(Default)]
+struct Links(Mutex<Vec<String>>);
+
+/// The interface takes the waiting links once it is ready for them.
+#[tauri::command]
+fn deep_links(links: State<'_, Links>) -> Vec<String> {
+    std::mem::take(&mut *links.0.lock().unwrap())
+}
 
 type NativeResult = Result<Value, String>;
 
@@ -195,6 +207,8 @@ fn main() {
     tauri::Builder::default()
         // A second launch (from the Start menu, say) shows the running Cryzo instead of starting another.
         .plugin(tauri_plugin_single_instance::init(|app, _arguments, _directory| reveal(app)))
+        // cryzo://mcp/install links, Cryzo's "Add to Cursor" buttons.
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
@@ -241,6 +255,25 @@ fn main() {
                 window.hide()?;
             }
             tray(app)?;
+            // Installers register the scheme; a copied build registers itself for this user.
+            #[cfg(any(windows, target_os = "linux"))]
+            let _ = app.deep_link().register_all();
+            app.manage(Links(Mutex::new(
+                app.deep_link()
+                    .get_current()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            )));
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                let urls: Vec<String> = event.urls().into_iter().map(String::from).collect();
+                let _ = handle.emit("cryzo:desktop", json!({"_tag":"DeepLinksOpened","urls":urls}));
+                reveal(&handle);
+            });
             let directory = std::env::var_os("CRYZO_DATA_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or(app.path().app_data_dir()?);
@@ -277,7 +310,8 @@ fn main() {
             cancel,
             tool,
             decide,
-            save_credential
+            save_credential,
+            deep_links
         ])
         .build(tauri::generate_context!())
         .expect("Cryzo native host failed")

@@ -378,7 +378,7 @@ impl Engine {
                     if plan {
                         Vec::new()
                     } else {
-                        crate::mcp::definitions(self).await
+                        crate::mcp::definitions(self, std::path::Path::new(root)).await
                     },
                 ),
                 self.pane.get().is_some(),
@@ -434,7 +434,7 @@ impl Engine {
                         if plan {
                             Vec::new()
                         } else {
-                            crate::mcp::definitions(self).await
+                            crate::mcp::definitions(self, std::path::Path::new(root)).await
                         },
                     ),
                     self.pane.get().is_some(),
@@ -636,7 +636,7 @@ impl Engine {
                 if let Some(approval) = approval.as_deref() {
                     self.store.consume_approval(session, approval, &serde_json::to_value(&operation)?)?;
                 }
-                return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=crate::mcp::call(self,name,arguments)=>result};
+                return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=crate::mcp::call(self,session,name,arguments)=>result};
             }
             if operation.is_market() {
                 return tokio::select!{_=cancel.cancelled()=>anyhow::bail!("tool interrupted"),result=self.market_tool(session,call_id,&operation,approval.as_deref())=>result};

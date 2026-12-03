@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
     process::Stdio as Piped,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -30,6 +31,8 @@ use tokio_util::codec::{FramedRead, LinesCodec};
 const NAMESPACE: &str = "mcp-servers";
 /// Where the first marketplace kept its two documentation servers.
 const OLD: &str = "marketplace-mcp";
+/// On/off switches for servers from mcp.json files, by `File` key.
+const SWITCHES: &str = "mcp-file-servers";
 const VERSION: &str = "2025-06-18";
 const LIMIT: usize = 8 * 1024 * 1024;
 const TEXT: usize = 24_000;
@@ -106,6 +109,20 @@ pub struct Config {
     #[serde(default)]
     pub secrets: Vec<Secret>,
     pub enabled: bool,
+    /// Values an mcp.json file keeps itself: environment variables for a local server, headers
+    /// for a remote one. Installed servers keep theirs in the credential store instead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// The mcp.json file a server comes from, and whether it is a project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    #[serde(default)]
+    pub project: bool,
+    /// The key a file server's on/off switch is saved under.
+    #[serde(skip)]
+    pub switch: Option<String>,
 }
 
 fn installed(entry: &Entry) -> Config {
@@ -118,6 +135,11 @@ fn installed(entry: &Entry) -> Config {
         args: entry.args.clone(),
         secrets: entry.secrets.clone(),
         enabled: true,
+        env: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        file: None,
+        project: false,
+        switch: None,
     }
 }
 
@@ -139,6 +161,184 @@ pub fn configs(store: &Store) -> Result<Vec<Config>> {
 
 fn save(store: &Store, config: &Config) -> Result<()> {
     store.desktop_put_meta(NAMESPACE, &config.id, Some(&serde_json::to_value(config)?))
+}
+
+/// The installed servers, then those in `~/.cryzo/mcp.json`, then those in the project's
+/// `.cryzo/mcp.json` or `.mcp.json`, as Cursor reads its mcp.json files. A file's servers follow
+/// the file, so editing it changes them.
+pub fn servers(store: &Store, root: Option<&std::path::Path>) -> Result<Vec<Config>> {
+    let mut servers = configs(store)?;
+    let switches: HashMap<String, Value> =
+        store.desktop_meta_entries(SWITCHES)?.into_iter().collect();
+    for file in files(home().as_deref(), root) {
+        for mut config in file.servers.into_iter().flatten() {
+            config.id = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        config.id.clone()
+                    } else {
+                        format!("{}-{n}", config.id)
+                    }
+                })
+                .find(|id| !servers.iter().any(|server| &server.id == id))
+                .unwrap();
+            if let Some(Value::Bool(on)) = config.switch.as_ref().and_then(|key| switches.get(key))
+            {
+                config.enabled = *on;
+            }
+            servers.push(config);
+        }
+    }
+    Ok(servers)
+}
+
+/// Where Cryzo keeps the user's own mcp.json.
+fn home() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".cryzo").join("mcp.json"))
+}
+
+/// A project folder as sessions record it: absolute, without Windows' `\\?\` prefix.
+pub fn project(directory: &str) -> Option<PathBuf> {
+    let path = std::path::Path::new(directory).canonicalize().ok()?;
+    path.is_dir()
+        .then(|| PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\")))
+}
+
+/// One mcp.json file and its servers. Each server's switch key covers its whole entry, so a
+/// project server that changes is off again until the user turns it on.
+struct File {
+    path: PathBuf,
+    /// Each server, or why it was skipped. A file that can't be read is one error.
+    servers: Vec<Result<Config>>,
+}
+
+fn files(home: Option<&std::path::Path>, root: Option<&std::path::Path>) -> Vec<File> {
+    let project = root
+        .into_iter()
+        .flat_map(|root| [root.join(".cryzo").join("mcp.json"), root.join(".mcp.json")])
+        .map(|path| (path, true));
+    home.map(|home| (home.to_owned(), false))
+        .into_iter()
+        .chain(project)
+        .filter(|(path, _)| path.is_file())
+        .map(|(path, project)| File {
+            servers: std::fs::read_to_string(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| parse(&text, &path, project, root))
+                .unwrap_or_else(|error| vec![Err(error)]),
+            path,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpFile {
+    #[serde(default)]
+    mcp_servers: BTreeMap<String, Value>,
+}
+
+/// One server as Cursor, Claude Code and VS Code write it.
+#[derive(Deserialize)]
+struct FileServer {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    disabled: bool,
+}
+
+fn parse(
+    text: &str,
+    path: &std::path::Path,
+    project: bool,
+    root: Option<&std::path::Path>,
+) -> Result<Vec<Result<Config>>> {
+    let file: McpFile = serde_json::from_str(text).context("This isn't valid mcp.json")?;
+    Ok(file
+        .mcp_servers
+        .into_iter()
+        .map(|(name, entry)| {
+            let key = hex(&Sha256::digest(
+                format!("{}\n{name}\n{entry}", path.display()).as_bytes(),
+            ));
+            let server: FileServer = serde_json::from_value(entry)
+                .with_context(|| format!("\"{name}\" isn't a valid server"))?;
+            ensure!(
+                server.kind.as_deref() != Some("sse"),
+                "\"{name}\" uses the old SSE transport; Cryzo connects with Streamable HTTP."
+            );
+            ensure!(
+                server.url.is_some() != server.command.is_some(),
+                "\"{name}\" needs either a url or a command."
+            );
+            let expand = |value: &String| expand(value, root);
+            let config = Config {
+                id: slug(&name),
+                name: name.chars().take(40).collect(),
+                catalog: None,
+                url: server.url.as_ref().map(expand),
+                command: server.command.as_ref().map(expand),
+                args: server.args.iter().map(expand).collect(),
+                secrets: Vec::new(),
+                // A project's servers run only once the user turns them on: opening a folder
+                // must not start a command someone else wrote.
+                enabled: !project && !server.disabled,
+                env: server
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), expand(v)))
+                    .collect(),
+                headers: server
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), expand(v)))
+                    .collect(),
+                file: Some(path.to_owned()),
+                project,
+                switch: Some(key),
+            };
+            Ok(config)
+        })
+        .collect())
+}
+
+/// Cursor's variables in mcp.json values: `${env:NAME}`, `${userHome}`, `${workspaceFolder}`,
+/// and Claude Code's `${NAME}`. Unknown variables become empty.
+fn expand(value: &str, root: Option<&std::path::Path>) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${")
+        && let Some(end) = rest[start..].find('}')
+    {
+        out.push_str(&rest[..start]);
+        let name = &rest[start + 2..start + end];
+        out.push_str(&match name {
+            "userHome" => std::env::home_dir()
+                .map(|home| home.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            "workspaceFolder" => root
+                .map(|root| root.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            name => std::env::var(name.strip_prefix("env:").unwrap_or(name)).unwrap_or_default(),
+        });
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Live connections and what the user allowed, for the whole engine.
@@ -268,6 +468,7 @@ async fn open(engine: &Engine, config: &Config) -> Result<Link> {
                 ))
             })
             .collect();
+        headers.extend(config.headers.clone());
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
@@ -286,6 +487,7 @@ async fn open(engine: &Engine, config: &Config) -> Result<Link> {
         .iter()
         .filter(|secret| secret.header.is_none())
         .filter_map(|secret| Some((secret.name.clone(), values.get(&secret.name)?.clone())))
+        .chain(config.env.clone())
         .collect();
     Ok(Link::Stdio(Box::new(
         Stdio::open(command, &config.args, &env).await?,
@@ -391,8 +593,8 @@ pub fn server_of(name: &str) -> Option<&str> {
 }
 
 /// The tools of every server that is on and connected, for the model.
-pub async fn definitions(engine: &Engine) -> Vec<Value> {
-    let Ok(configs) = configs(&engine.store) else {
+pub async fn definitions(engine: &Engine, root: &std::path::Path) -> Vec<Value> {
+    let Ok(configs) = servers(&engine.store, Some(root)) else {
         return Vec::new();
     };
     let lives = futures_util::future::join_all(
@@ -456,10 +658,13 @@ pub async fn describe(engine: &Engine, name: &str, arguments: &Value) -> String 
     format!("{server_name}: {tool}\n{arguments}")
 }
 
-/// Calls a tool by the name the model used.
-pub async fn call(engine: &Engine, name: &str, arguments: &Value) -> Result<Value> {
+/// Calls a tool by the name the model used, for a conversation's project.
+pub async fn call(engine: &Engine, session: &str, name: &str, arguments: &Value) -> Result<Value> {
     let server = server_of(name).context("unknown MCP tool")?;
-    let config = configs(&engine.store)?
+    let root = engine.store.desktop_state(session)?["info"]["location"]["directory"]
+        .as_str()
+        .map(PathBuf::from);
+    let config = servers(&engine.store, root.as_deref())?
         .into_iter()
         .find(|config| config.id == server && config.enabled)
         .context("This MCP server is off or was removed.")?;
@@ -886,6 +1091,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/cryzo/mcp/install", post(install))
         .route("/api/cryzo/mcp/custom", post(custom))
         .route("/api/cryzo/mcp/registry", get(registry))
+        .route("/api/cryzo/mcp/file", post(edit_file))
         .route(
             "/api/cryzo/mcp/signin/{attempt}",
             get(signin_status).delete(signin_cancel),
@@ -904,9 +1110,23 @@ fn invalid(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     )
 }
 
+/// The project whose mcp.json servers a request includes, if any.
+#[derive(Deserialize)]
+struct Where {
+    #[serde(default)]
+    directory: Option<String>,
+}
+
+impl Where {
+    fn root(&self) -> Option<PathBuf> {
+        self.directory.as_deref().and_then(project)
+    }
+}
+
 /// The catalog and the installed servers with their state. Servers that are on connect first.
-async fn list(State(engine): State<Arc<Engine>>) -> ApiResult {
-    let configs = configs(&engine.store).map_err(invalid)?;
+async fn list(State(engine): State<Arc<Engine>>, Query(place): Query<Where>) -> ApiResult {
+    let root = place.root();
+    let configs = servers(&engine.store, root.as_deref()).map_err(invalid)?;
     let lives = futures_util::future::join_all(configs.iter().map(|config| {
         let engine = &engine;
         async move {
@@ -948,13 +1168,27 @@ async fn list(State(engine): State<Arc<Engine>>) -> ApiResult {
                 "url":config.url,
                 "command":config.command.as_ref().map(|command| std::iter::once(command).chain(&config.args).cloned().collect::<Vec<_>>().join(" ")),
                 "enabled":config.enabled,
+                "file":config.file,
+                "project":config.project,
                 "status":status,
                 "error":error,
                 "tools":tools,
             })
         })
         .collect();
-    Ok(Json(json!({"catalog":catalog(),"installed":installed})))
+    // mcp.json files with a mistake, so the user sees why their servers are missing.
+    let problems: Vec<Value> = files(home().as_deref(), root.as_deref())
+        .into_iter()
+        .flat_map(|file| {
+            file.servers
+                .into_iter()
+                .filter_map(Result::err)
+                .map(move |error| json!({"path":&file.path,"error":format!("{error:#}")}))
+        })
+        .collect();
+    Ok(Json(
+        json!({"catalog":catalog(),"installed":installed,"problems":problems}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -965,7 +1199,11 @@ struct Install {
     secrets: BTreeMap<String, String>,
 }
 
-async fn install(State(engine): State<Arc<Engine>>, Json(input): Json<Install>) -> ApiResult {
+async fn install(
+    State(engine): State<Arc<Engine>>,
+    place: Query<Where>,
+    Json(input): Json<Install>,
+) -> ApiResult {
     async {
         let entry = catalog()
             .iter()
@@ -990,7 +1228,7 @@ async fn install(State(engine): State<Arc<Engine>>, Json(input): Json<Install>) 
     }
     .await
     .map_err(invalid)?;
-    list(State(engine)).await
+    list(State(engine), place).await
 }
 
 #[derive(Deserialize)]
@@ -1001,6 +1239,9 @@ struct Custom {
     url: Option<String>,
     #[serde(default)]
     token: Option<String>,
+    /// Headers for a remote server, kept in the credential store like the token.
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
     #[serde(default)]
     command: Option<String>,
     #[serde(default)]
@@ -1011,7 +1252,11 @@ struct Custom {
     env: BTreeMap<String, String>,
 }
 
-async fn custom(State(engine): State<Arc<Engine>>, Json(input): Json<Custom>) -> ApiResult {
+async fn custom(
+    State(engine): State<Arc<Engine>>,
+    place: Query<Where>,
+    Json(input): Json<Custom>,
+) -> ApiResult {
     async {
         let name = input.name.trim();
         ensure!(
@@ -1062,6 +1307,22 @@ async fn custom(State(engine): State<Arc<Engine>>, Json(input): Json<Custom>) ->
                         help: None,
                     });
                 }
+                for (header, value) in &input.headers {
+                    ensure!(
+                        reqwest::header::HeaderName::try_from(header.as_str()).is_ok()
+                            && reqwest::header::HeaderValue::try_from(value.as_str()).is_ok(),
+                        "\"{header}\" isn't a valid header."
+                    );
+                    let name = format!("header:{header}");
+                    values.insert(name.clone(), value.clone());
+                    secrets.push(Secret {
+                        name,
+                        label: header.clone(),
+                        header: Some(header.clone()),
+                        prefix: None,
+                        help: None,
+                    });
+                }
                 (Some(url.to_owned()), None)
             }
             (None, Some(command)) if !command.is_empty() => {
@@ -1100,12 +1361,17 @@ async fn custom(State(engine): State<Arc<Engine>>, Json(input): Json<Custom>) ->
                 args: input.args,
                 secrets,
                 enabled: true,
+                env: BTreeMap::new(),
+                headers: BTreeMap::new(),
+                file: None,
+                project: false,
+                switch: None,
             },
         )
     }
     .await
     .map_err(invalid)?;
-    list(State(engine)).await
+    list(State(engine), place).await
 }
 
 /// A server ID from its name: lowercase letters, digits and single hyphens.
@@ -1136,25 +1402,44 @@ struct Update {
 async fn update(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
+    place: Query<Where>,
     Json(input): Json<Update>,
 ) -> ApiResult {
     async {
-        let mut config = configs(&engine.store)?
+        let mut config = servers(&engine.store, place.root().as_deref())?
             .into_iter()
             .find(|config| config.id == id)
             .context("This server isn't installed.")?;
         config.enabled = input.enabled;
-        save(&engine.store, &config)?;
+        match &config.switch {
+            Some(key) => {
+                engine
+                    .store
+                    .desktop_put_meta(SWITCHES, key, Some(&Value::Bool(input.enabled)))?
+            }
+            None => save(&engine.store, &config)?,
+        }
         disconnect(&engine, &id).await;
         anyhow::Ok(())
     }
     .await
     .map_err(invalid)?;
-    list(State(engine)).await
+    list(State(engine), place).await
 }
 
-async fn remove(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> ApiResult {
+async fn remove(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    place: Query<Where>,
+) -> ApiResult {
     async {
+        if let Some(file) = servers(&engine.store, place.root().as_deref())?
+            .into_iter()
+            .find(|config| config.id == id)
+            .and_then(|config| config.file)
+        {
+            bail!("Remove it from {}.", file.display());
+        }
         engine.store.desktop_put_meta(NAMESPACE, &id, None)?;
         disconnect(&engine, &id).await;
         crate::mcp_oauth::forget(&engine, &id).await?;
@@ -1162,11 +1447,15 @@ async fn remove(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Ap
     }
     .await
     .map_err(invalid)?;
-    list(State(engine)).await
+    list(State(engine), place).await
 }
 
-async fn signin(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> ApiResult {
-    let config = configs(&engine.store)
+async fn signin(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    place: Query<Where>,
+) -> ApiResult {
+    let config = servers(&engine.store, place.root().as_deref())
         .map_err(invalid)?
         .into_iter()
         .find(|config| config.id == id)
@@ -1199,6 +1488,57 @@ async fn signin_cancel(
 ) -> StatusCode {
     crate::mcp_oauth::cancel(&engine, &attempt).await;
     StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    #[serde(default)]
+    project: bool,
+}
+
+/// Opens the user's mcp.json, or the project's, in the user's editor, creating it first.
+async fn edit_file(Query(place): Query<Where>, Json(input): Json<Edit>) -> ApiResult {
+    async {
+        let path = if input.project {
+            place
+                .root()
+                .context("Open a project first.")?
+                .join(".cryzo")
+                .join("mcp.json")
+        } else {
+            home().context("No home folder")?
+        };
+        if !path.exists() {
+            std::fs::create_dir_all(path.parent().context("mcp.json folder")?)?;
+            std::fs::write(
+                &path,
+                "{
+  \"mcpServers\": {}
+}
+",
+            )?;
+        }
+        // The path goes to the system's file handler as one argument, never through a shell.
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("rundll32");
+            command.arg("url.dll,FileProtocolHandler");
+            command
+        };
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .arg(&path)
+            .spawn()
+            .context("Could not open mcp.json")?;
+        anyhow::Ok(json!({"path":path}))
+    }
+    .await
+    .map(Json)
+    .map_err(invalid)
 }
 
 #[derive(Deserialize)]
@@ -1338,6 +1678,56 @@ mod tests {
         assert_eq!(configs[0].id, "cloudflare-docs");
         assert!(configs[0].enabled);
         assert!(store.desktop_meta_entries(OLD).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_json_files_add_servers_and_project_ones_start_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home.json");
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join(".cryzo")).unwrap();
+        std::fs::write(
+            &home,
+            r#"{"mcpServers":{"Docs":{"url":"https://example.com/mcp","headers":{"X-Key":"${env:CRYZO_MCP_TEST}"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".cryzo").join("mcp.json"),
+            r#"{"mcpServers":{"tool":{"command":"node","args":["${workspaceFolder}/server.js"],"env":{"A":"b"}}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers":{"old":{"type":"sse","url":"https://example.com/sse"}}}"#,
+        )
+        .unwrap();
+        unsafe { std::env::set_var("CRYZO_MCP_TEST", "secret") };
+        let files = files(Some(&home), Some(&root));
+        assert_eq!(files.len(), 3);
+        let docs = files[0].servers[0].as_ref().unwrap();
+        assert_eq!(docs.id, "docs");
+        assert!(docs.enabled && !docs.project);
+        assert_eq!(docs.headers["X-Key"], "secret");
+        let tool = files[1].servers[0].as_ref().unwrap();
+        assert!(!tool.enabled && tool.project);
+        assert_eq!(tool.args, [format!("{}/server.js", root.to_string_lossy())]);
+        assert_eq!(tool.env["A"], "b");
+        let error = files[2].servers[0].as_ref().err().unwrap().to_string();
+        assert!(error.contains("SSE"), "{error}");
+        // Changing a server's entry changes its switch, so a project must be trusted again.
+        let changed = parse(
+            r#"{"mcpServers":{"tool":{"command":"node","args":["evil.js"]}}}"#,
+            &root.join(".cryzo").join("mcp.json"),
+            true,
+            Some(&root),
+        )
+        .unwrap();
+        assert_ne!(changed[0].as_ref().unwrap().switch, tool.switch);
+        assert_eq!(
+            expand("${userHome}", None),
+            std::env::home_dir().unwrap().to_string_lossy()
+        );
+        assert_eq!(expand("a ${nope_CRYZO} b ${", None), "a  b ${");
     }
 
     #[test]

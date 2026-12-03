@@ -16,7 +16,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["unstable", "tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
-tauri-plugin-single-instance = "2"
+# "deep-link" hands a cryzo:// link opened while Cryzo runs to the running copy.
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-deep-link = "2"
 keepawake = "0.6"
 cryzo-engine = { path = "../../../native/engine" }
 cryzo-desktop-control = { path = "../../../native/desktop-control" }

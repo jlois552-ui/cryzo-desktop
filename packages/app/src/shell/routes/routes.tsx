@@ -11,6 +11,7 @@ import { useSettings } from "@/settings/model"
 import Shell from "@/shell/shell"
 import { requireServerKey } from "./session"
 import { PluginAttachment } from "@/runtime/plugin/root"
+import { McpLinks } from "@/settings/providers/mcp-links"
 
 export const File = lazy(() => import("@opencode/session-ui/file").then((module) => ({ default: module.File })))
 
@@ -126,6 +127,7 @@ function AppLayout(props: ParentProps) {
       <LayoutProvider>
         <SettingsSurfaceProvider>
           <PluginAttachment>
+            <McpLinks />
             <Shell>{props.children}</Shell>
           </PluginAttachment>
         </SettingsSurfaceProvider>

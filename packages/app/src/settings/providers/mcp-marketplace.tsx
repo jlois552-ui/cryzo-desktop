@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createResource, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Schema } from "effect"
 import { Button } from "@opencode/ui/button"
@@ -13,6 +13,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { authTokenFromCredentials } from "@/runtime/server/api"
 import { useServerSDK } from "@/runtime/server/client"
 import { SettingsList } from "@/settings/list"
+import { clearInstallLink, parseInstallLink, pendingInstallLink, type InstallLink } from "./mcp-links"
 
 const Secret = Schema.Struct({
   name: Schema.String,
@@ -49,13 +50,21 @@ const Installed = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   command: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
+  file: Schema.NullOr(Schema.String),
+  project: Schema.Boolean,
   status: Schema.Literals(["connected", "needs_auth", "failed", "off"]),
   error: Schema.NullOr(Schema.String),
   tools: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
 })
 type Installed = typeof Installed.Type
 
-const decodeList = Schema.decodeUnknownSync(Schema.Struct({ catalog: Schema.Array(Entry), installed: Schema.Array(Installed) }))
+const decodeList = Schema.decodeUnknownSync(
+  Schema.Struct({
+    catalog: Schema.Array(Entry),
+    installed: Schema.Array(Installed),
+    problems: Schema.Array(Schema.Struct({ path: Schema.String, error: Schema.String })),
+  }),
+)
 const decodeStarted = Schema.decodeUnknownSync(Schema.Struct({ attempt: Schema.String, url: Schema.String }))
 const decodeAttempt = Schema.decodeUnknownSync(
   Schema.Struct({ status: Schema.String, message: Schema.NullOr(Schema.String) }),
@@ -79,8 +88,9 @@ const logos = import.meta.glob<string>("./mcp-logos/*.{png,svg}", { eager: true,
 const logoFor = (key: string | null | undefined) =>
   key ? (logos[`./mcp-logos/${key}.png`] ?? logos[`./mcp-logos/${key}.svg`]) : undefined
 
-/** Calls the engine's MCP routes and returns the JSON, or throws the engine's message. */
-function useMcpApi() {
+/** Calls the engine's MCP routes and returns the JSON, or throws the engine's message. With a
+ * project directory, the list also has that project's mcp.json servers. */
+function useMcpApi(directory?: string) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
@@ -88,7 +98,9 @@ function useMcpApi() {
     const headers = new Headers()
     if (sdk.http.password) headers.set("Authorization", `Basic ${authTokenFromCredentials({ password: sdk.http.password })}`)
     if (init?.body !== undefined) headers.set("Content-Type", "application/json")
-    const response = await (platform.fetch ?? fetch)(`${sdk.url}/api/cryzo/mcp${path}`, {
+    const url = new URL(`${sdk.url}/api/cryzo/mcp${path}`)
+    if (directory) url.searchParams.set("directory", directory)
+    const response = await (platform.fetch ?? fetch)(url, {
       method: init?.method ?? "GET",
       headers,
       body: init?.body === undefined ? undefined : JSON.stringify(init.body),
@@ -106,12 +118,12 @@ function useMcpApi() {
  * Cursor's Customize view for MCPs: the servers you installed with their status and tools, and a
  * reviewed marketplace to add more. Adding a remote server signs in with OAuth in the browser.
  */
-export function McpMarketplace() {
+export function McpMarketplace(props: { directory?: string }) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
   const dialog = useDialog()
-  const api = useMcpApi()
+  const api = useMcpApi(props.directory)
   const [state, setState] = createStore({
     query: "",
     category: "",
@@ -188,6 +200,17 @@ export function McpMarketplace() {
     dialog.show(() => <DialogToken entry={entry} onSubmit={(values) => void add(entry, values)} />)
   }
 
+  // An install link (cryzo://mcp/install) asks before adding anything, like Cursor's.
+  createEffect(() => {
+    const link = pendingInstallLink()
+    if (!link || !current()) return
+    clearInstallLink()
+    if (link === "invalid") return setState("error", language.t("mcp.link.invalid"))
+    dialog.show(() => <DialogLink link={link} directory={props.directory} onAdded={mutate} />)
+  })
+
+  const editFile = (project: boolean) => void api("/file", { method: "POST", body: { project } }).catch(fail)
+
   const [registry] = createResource(
     () => state.registry,
     (query) => api(`/registry?search=${encodeURIComponent(query)}`).then(decodeRegistry).then((data) => data.entries),
@@ -198,15 +221,32 @@ export function McpMarketplace() {
       <div class="settings-section">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="settings-extension-heading text-13-medium">{language.t("mcp.marketplace.installedTitle")}</h3>
-          <Button
-            size="small"
-            variant="neutral"
-            disabled={!current()}
-            onClick={() => dialog.show(() => <DialogCustom onAdded={mutate} />)}
-          >
-            {language.t("mcp.marketplace.custom")}
-          </Button>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button size="small" variant="ghost-muted" disabled={!current()} onClick={() => editFile(false)}>
+              {language.t("mcp.file.edit")}
+            </Button>
+            <Show when={props.directory}>
+              <Button size="small" variant="ghost-muted" disabled={!current()} onClick={() => editFile(true)}>
+                {language.t("mcp.file.editProject")}
+              </Button>
+            </Show>
+            <Button
+              size="small"
+              variant="neutral"
+              disabled={!current()}
+              onClick={() => dialog.show(() => <DialogCustom directory={props.directory} onAdded={mutate} />)}
+            >
+              {language.t("mcp.marketplace.custom")}
+            </Button>
+          </div>
         </div>
+        <For each={current()?.problems ?? []}>
+          {(problem) => (
+            <p class="break-words text-12-regular text-v2-state-fg-danger" role="alert">
+              {problem.path}: {problem.error}
+            </p>
+          )}
+        </For>
         <Show when={list.loading && !current()}>
           <Loader />
         </Show>
@@ -261,6 +301,13 @@ export function McpMarketplace() {
                           >
                             {language.t("mcp.marketplace.signingIn", { name: server.name })}
                           </Show>
+                          <Show when={server.file}>
+                            {(file) => (
+                              <span class="truncate" title={file()}>
+                                · {language.t(server.project ? "mcp.file.project" : "mcp.file.user")}
+                              </span>
+                            )}
+                          </Show>
                         </span>
                       </div>
                       <div class="flex shrink-0 items-center gap-2">
@@ -289,15 +336,17 @@ export function McpMarketplace() {
                             {language.t("mcp.marketplace.signIn")}
                           </Button>
                         </Show>
-                        <Button
-                          size="small"
-                          variant="ghost-muted"
-                          aria-label={language.t("mcp.marketplace.removeLabel", { name: server.name })}
-                          disabled={!!state.pending}
-                          onClick={() => void run(server.id, () => api(`/${server.id}`, { method: "DELETE" }))}
-                        >
-                          {language.t("mcp.marketplace.remove")}
-                        </Button>
+                        <Show when={!server.file}>
+                          <Button
+                            size="small"
+                            variant="ghost-muted"
+                            aria-label={language.t("mcp.marketplace.removeLabel", { name: server.name })}
+                            disabled={!!state.pending}
+                            onClick={() => void run(server.id, () => api(`/${server.id}`, { method: "DELETE" }))}
+                          >
+                            {language.t("mcp.marketplace.remove")}
+                          </Button>
+                        </Show>
                         <Switch
                           checked={server.enabled}
                           disabled={!!state.pending}
@@ -309,6 +358,11 @@ export function McpMarketplace() {
                         </Switch>
                       </div>
                     </div>
+                    <Show when={server.project && !server.enabled}>
+                      <p class="text-12-regular text-v2-text-text-muted">
+                        {language.t("mcp.file.trust", { command: server.command ?? server.url ?? "" })}
+                      </p>
+                    </Show>
                     <Show when={server.status === "failed" && server.error}>
                       <p class="break-words text-12-regular text-v2-state-fg-danger">{server.error}</p>
                     </Show>
@@ -599,13 +653,87 @@ function DialogToken(props: { entry: Entry; onSubmit: (values: Record<string, st
   )
 }
 
-/** Adds a server that isn't in the marketplace, by URL or by the command that runs it. */
-function DialogCustom(props: { onAdded: (list: List) => void }) {
+/** Confirms a server an install link asks to add. Its values can be changed first, since links
+ * usually carry placeholders for keys. They are kept in the credential store. */
+function DialogLink(props: { link: InstallLink; directory?: string; onAdded: (list: List) => void }) {
   const dialog = useDialog()
   const language = useLanguage()
-  const api = useMcpApi()
+  const api = useMcpApi(props.directory)
+  const [values, setValues] = createStore<Record<string, string>>({ ...(props.link.env ?? props.link.headers ?? {}) })
+  const [state, setState] = createStore({ busy: false, error: "" })
+  const where = () => props.link.url ?? [props.link.command, ...(props.link.args ?? [])].join(" ")
+  const submit = async () => {
+    setState({ busy: true, error: "" })
+    const body = props.link.url
+      ? { name: props.link.name, url: props.link.url, headers: { ...values } }
+      : { name: props.link.name, command: props.link.command, args: props.link.args ?? [], env: { ...values } }
+    const result = await api("/custom", { method: "POST", body })
+      .then(decodeList)
+      .catch((error: unknown) => {
+        setState({ busy: false, error: error instanceof Error ? error.message : String(error) })
+        return undefined
+      })
+    if (!result) return
+    props.onAdded(result)
+    dialog.close()
+  }
+  return (
+    <Dialog fit containerClass="!w-[min(calc(100vw_-_32px),480px)] !rounded-xl">
+      <form
+        class="flex w-full flex-col gap-4 p-6"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <div class="text-[17px] font-[530] text-v2-text-text-base">
+          <DialogTitle>{language.t("mcp.link.title", { name: props.link.name })}</DialogTitle>
+        </div>
+        <p class="text-13-regular text-v2-text-text-muted">
+          {language.t(props.link.url ? "mcp.link.remote" : "mcp.link.local")}
+        </p>
+        <code class="break-all rounded-md bg-v2-background-bg-subtle p-2 text-12-regular text-v2-text-text-base">
+          {where()}
+        </code>
+        <For each={Object.keys(values)}>
+          {(key) => (
+            <TextField
+              label={key}
+              type="password"
+              autocomplete="off"
+              value={values[key] ?? ""}
+              onChange={(value) => setValues(key, value)}
+              disabled={state.busy}
+            />
+          )}
+        </For>
+        <Show when={state.error}>
+          <p class="text-13-regular text-v2-state-fg-danger" role="alert">
+            {state.error}
+          </p>
+        </Show>
+        <div class="flex justify-end gap-2">
+          <Button variant="ghost" type="button" onClick={() => dialog.close()}>
+            {language.t("common.cancel")}
+          </Button>
+          <Button variant="contrast" type="submit" disabled={state.busy}>
+            {language.t("mcp.custom.add")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
+/** Adds a server that isn't in the marketplace, by URL, by the command that runs it, or from an
+ * install link (Cryzo's or Cursor's). */
+function DialogCustom(props: { directory?: string; onAdded: (list: List) => void }) {
+  const dialog = useDialog()
+  const language = useLanguage()
+  const api = useMcpApi(props.directory)
   const [state, setState] = createStore({
-    kind: "remote" as "remote" | "local",
+    kind: "remote" as "remote" | "local" | "link",
+    link: "",
     name: "",
     url: "",
     token: "",
@@ -615,6 +743,12 @@ function DialogCustom(props: { onAdded: (list: List) => void }) {
     error: "",
   })
   const submit = async () => {
+    if (state.kind === "link") {
+      const link = parseInstallLink(state.link)
+      if (!link) return setState("error", language.t("mcp.link.invalid"))
+      dialog.show(() => <DialogLink link={link} directory={props.directory} onAdded={props.onAdded} />)
+      return
+    }
     setState({ busy: true, error: "" })
     const [command, ...args] = state.command.trim().split(/\s+/)
     const env = Object.fromEntries(
@@ -651,28 +785,48 @@ function DialogCustom(props: { onAdded: (list: List) => void }) {
           <DialogTitle>{language.t("mcp.custom.title")}</DialogTitle>
         </div>
         <p class="text-13-regular text-v2-text-text-muted">{language.t("mcp.custom.description")}</p>
-        <TextField
-          label={language.t("mcp.custom.name")}
-          value={state.name}
-          onChange={(name) => setState("name", name)}
-          disabled={state.busy}
-          autofocus
-        />
         <div class="flex gap-1.5" role="group">
-          <For each={["remote", "local"] as const}>
+          <For each={["remote", "local", "link"] as const}>
             {(kind) => (
               <Button
                 type="button"
                 size="small"
                 variant={state.kind === kind ? "contrast" : "ghost-muted"}
                 aria-pressed={state.kind === kind}
-                onClick={() => setState("kind", kind)}
+                onClick={() => setState({ kind, error: "" })}
               >
-                {language.t(kind === "remote" ? "mcp.custom.remote" : "mcp.custom.local")}
+                {language.t(
+                  kind === "remote" ? "mcp.custom.remote" : kind === "local" ? "mcp.custom.local" : "mcp.custom.link",
+                )}
               </Button>
             )}
           </For>
         </div>
+        <Show
+          when={state.kind !== "link"}
+          fallback={
+            <TextField
+              label={language.t("mcp.custom.link")}
+              description={language.t("mcp.custom.linkHint")}
+              placeholder="cryzo://mcp/install?name=…&config=…"
+              value={state.link}
+              onChange={(link) => setState("link", link.trim())}
+              spellcheck={false}
+              autofocus
+            />
+          }
+        >
+          <TextField
+            label={language.t("mcp.custom.name")}
+            value={state.name}
+            onChange={(name) => setState("name", name)}
+            disabled={state.busy}
+            autofocus
+          />
+        </Show>
+        <Show
+          when={state.kind !== "link"}
+        >
         <Show
           when={state.kind === "remote"}
           fallback={
@@ -716,6 +870,7 @@ function DialogCustom(props: { onAdded: (list: List) => void }) {
             disabled={state.busy}
           />
         </Show>
+        </Show>
         <Show when={state.error}>
           <p class="text-13-regular text-v2-state-fg-danger" role="alert">
             {state.error}
@@ -729,10 +884,13 @@ function DialogCustom(props: { onAdded: (list: List) => void }) {
             variant="contrast"
             type="submit"
             disabled={
-              state.busy || !state.name.trim() || (state.kind === "remote" ? !state.url : !state.command.trim())
+              state.busy ||
+              (state.kind === "link"
+                ? !state.link
+                : !state.name.trim() || (state.kind === "remote" ? !state.url : !state.command.trim()))
             }
           >
-            {language.t("mcp.custom.add")}
+            {language.t(state.kind === "link" ? "mcp.custom.review" : "mcp.custom.add")}
           </Button>
         </div>
       </form>
