@@ -36,6 +36,7 @@ const Entry = Schema.Struct({
   secrets: Schema.Array(Secret),
   oauth: Schema.Boolean,
   docs: Schema.optional(Schema.String),
+  logo: Schema.optional(Schema.String),
 })
 type Entry = typeof Entry.Type
 
@@ -44,6 +45,7 @@ const Installed = Schema.Struct({
   name: Schema.String,
   catalog: Schema.NullOr(Schema.String),
   color: Schema.NullOr(Schema.String),
+  logo: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   command: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
@@ -71,6 +73,11 @@ const decodeRegistry = Schema.decodeUnknownSync(
   }),
 )
 type List = ReturnType<typeof decodeList>
+
+// Each service's own logo, shipped with the app so no logo is fetched from elsewhere.
+const logos = import.meta.glob<string>("./mcp-logos/*.{png,svg}", { eager: true, query: "?url", import: "default" })
+const logoFor = (key: string | null | undefined) =>
+  key ? (logos[`./mcp-logos/${key}.png`] ?? logos[`./mcp-logos/${key}.svg`]) : undefined
 
 /** Calls the engine's MCP routes and returns the JSON, or throws the engine's message. */
 function useMcpApi() {
@@ -226,7 +233,7 @@ export function McpMarketplace() {
                 {(server) => (
                   <div class="flex flex-col gap-2 p-3">
                     <div class="flex items-center gap-3">
-                      <Logo name={server.name} color={server.color} />
+                      <Logo name={server.name} color={server.color} logo={server.logo} />
                       <div class="flex min-w-0 flex-1 flex-col">
                         <span class="truncate text-13-medium text-v2-text-text-base">{server.name}</span>
                         <span class="flex items-center gap-1.5 text-12-regular text-v2-text-text-muted">
@@ -350,16 +357,40 @@ export function McpMarketplace() {
               )}
             </For>
           </div>
-          <Show when={featured().length}>
+          {/* Like Cursor's marketplace: Featured, then a few from each category until you search or pick one. */}
+          <Show
+            when={featured().length}
+            fallback={
+              <Show
+                when={matches().length}
+                fallback={
+                  <p class="text-13-regular text-v2-text-text-muted">{language.t("mcp.marketplace.noMatches")}</p>
+                }
+              >
+                <Cards entries={matches()} installed={isInstalled} pending={state.pending} onAdd={choose} />
+              </Show>
+            }
+          >
             <h4 class="text-12-medium text-v2-text-text-muted">{language.t("mcp.marketplace.featured")}</h4>
             <Cards entries={featured()} installed={isInstalled} pending={state.pending} onAdd={choose} />
-            <h4 class="text-12-medium text-v2-text-text-muted">{language.t("mcp.marketplace.all")}</h4>
-          </Show>
-          <Show
-            when={matches().length}
-            fallback={<p class="text-13-regular text-v2-text-text-muted">{language.t("mcp.marketplace.noMatches")}</p>}
-          >
-            <Cards entries={matches()} installed={isInstalled} pending={state.pending} onAdd={choose} />
+            <For each={categories()}>
+              {(category) => {
+                const entries = () => catalog().filter((entry) => entry.category === category)
+                return (
+                  <>
+                    <div class="flex items-center justify-between gap-2">
+                      <h4 class="text-12-medium text-v2-text-text-muted">{category}</h4>
+                      <Show when={entries().length > 6}>
+                        <Button size="small" variant="ghost-muted" onClick={() => setState("category", category)}>
+                          {language.t("mcp.marketplace.viewAll", { count: entries().length })}
+                        </Button>
+                      </Show>
+                    </div>
+                    <Cards entries={entries().slice(0, 6)} installed={isInstalled} pending={state.pending} onAdd={choose} />
+                  </>
+                )
+              }}
+            </For>
           </Show>
           <div class="flex flex-wrap items-center gap-2">
             <Button
@@ -432,16 +463,27 @@ export function McpMarketplace() {
   )
 }
 
-/** A server's mark: its initial on its brand color, so no logo is fetched from elsewhere. */
-function Logo(props: { name: string; color: string | null }) {
+/** A server's logo, or its initial on its brand color for custom servers. */
+function Logo(props: { name: string; color: string | null; logo: string | null | undefined }) {
   return (
-    <span
-      class="flex size-8 shrink-0 items-center justify-center rounded-lg text-13-medium text-white"
-      style={{ background: props.color ?? "var(--v2-text-text-muted)" }}
-      aria-hidden="true"
+    <Show
+      when={logoFor(props.logo)}
+      fallback={
+        <span
+          class="flex size-8 shrink-0 items-center justify-center rounded-lg text-13-medium text-white"
+          style={{ background: props.color ?? "var(--v2-text-text-muted)" }}
+          aria-hidden="true"
+        >
+          {props.name.slice(0, 1).toUpperCase()}
+        </span>
+      }
     >
-      {props.name.slice(0, 1).toUpperCase()}
-    </span>
+      {(src) => (
+        <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-v2-border-border-base bg-white">
+          <img src={src()} alt="" class="size-full object-contain" draggable={false} />
+        </span>
+      )}
+    </Show>
   )
 }
 
@@ -453,7 +495,7 @@ function Cards(props: { entries: readonly Entry[]; installed: (id: string) => bo
         {(entry) => (
           <div class="flex flex-col gap-2 rounded-lg border border-v2-border-border-base p-3">
             <div class="flex items-center gap-3">
-              <Logo name={entry.name} color={entry.color} />
+              <Logo name={entry.name} color={entry.color} logo={entry.logo ?? entry.id} />
               <div class="flex min-w-0 flex-1 flex-col">
                 <span class="truncate text-13-medium text-v2-text-text-base">{entry.name}</span>
                 <span class="truncate text-12-regular text-v2-text-text-muted">{entry.publisher}</span>

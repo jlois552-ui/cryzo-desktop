@@ -1321,6 +1321,7 @@ export const dict = {
   "mcp.marketplace.search": "Search marketplace",
   "mcp.marketplace.all": "All",
   "mcp.marketplace.featured": "Featured",
+  "mcp.marketplace.viewAll": "View all {{count}}",
   "mcp.marketplace.add": "Add",
   "mcp.marketplace.addLabel": "Add {{name}} to Cryzo",
   "mcp.marketplace.installed": "Installed",

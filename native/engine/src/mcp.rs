@@ -77,6 +77,9 @@ struct Entry {
     oauth: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     docs: Option<String>,
+    /// The logo the app shows, when several servers share one (Cloudflare's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logo: Option<String>,
 }
 
 fn catalog() -> &'static [Entry] {
@@ -758,6 +761,10 @@ struct Stdio {
 
 impl Stdio {
     async fn open(command: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<Self> {
+        // npx installs into one shared npm cache, and two installs at once fail with "Lock
+        // compromised", so local servers start one at a time.
+        static STARTING: Mutex<()> = Mutex::const_new(());
+        let _starting = STARTING.lock().await;
         let home = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
@@ -937,6 +944,7 @@ async fn list(State(engine): State<Arc<Engine>>) -> ApiResult {
                 "name":config.name,
                 "catalog":config.catalog,
                 "color":entry.map(|entry| entry.color.as_str()),
+                "logo":entry.map(|entry| entry.logo.as_deref().unwrap_or(&entry.id)),
                 "url":config.url,
                 "command":config.command.as_ref().map(|command| std::iter::once(command).chain(&config.args).cloned().collect::<Vec<_>>().join(" ")),
                 "enabled":config.enabled,
