@@ -283,6 +283,7 @@ export const removeAccount = internalMutation({
   handler: async (ctx, args) => {
     const row = await owned(ctx, args.user, args.connectedAccountId)
     if (row) await ctx.db.delete(row._id)
+    await clearAnalytics(ctx, args.user, args.connectedAccountId)
     return null
   },
 })

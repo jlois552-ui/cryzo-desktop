@@ -484,6 +484,14 @@ test("analytics not refreshed for 30 days are deleted", async () => {
   expect(await t.query(internal.market.store.analytics, recent)).not.toBeNull()
 })
 
+test("disconnecting a channel deletes its analytics", async () => {
+  const t = await setup()
+  const key = { user: "alice", connectedAccountId: "youtube:1", days: 30 }
+  await t.mutation(internal.market.store.saveAnalytics, { ...key, data: { metrics: [] } })
+  await t.mutation(internal.market.store.removeAccount, { user: "alice", connectedAccountId: "youtube:1" })
+  expect(await t.query(internal.market.store.analytics, key)).toBeNull()
+})
+
 describe("LinkedIn analytics", () => {
   const originalEnabled = process.env.LINKEDIN_MEMBER_ANALYTICS_ENABLED
   const originalPending = process.env.MARKET_PENDING
