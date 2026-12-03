@@ -1,17 +1,10 @@
-import { Predicate } from "effect"
-import { Component, For, Show, createEffect, createMemo, createResource, type JSX } from "solid-js"
-import { useDialog } from "@opencode/ui/context/dialog"
+import { Component, For, createEffect, createResource, type JSX } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
-import { Button } from "@opencode/ui/button"
-import { Switch } from "@opencode/ui/switch"
 import { Tabs } from "@opencode/ui/tabs"
-import { TruncatedText } from "@opencode/ui/truncated-text"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useData } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { ServerConnection } from "@/runtime/server/registry"
-import { useMcpToggle } from "@/providers/connect/mcp"
-import { DialogMcp } from "@/providers/connect/mcp-dialog"
 import { ExtensionPlugins } from "@/runtime/plugin/extension-plugins"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -20,13 +13,6 @@ import type { SettingsView } from "@/settings/surface"
 import { McpMarketplace } from "./mcp-marketplace"
 import "@/settings/settings.css"
 import "@/shell/search-list.css"
-
-const statusLabels = {
-  connected: "mcp.status.connected",
-  failed: "mcp.status.failed",
-  needs_auth: "mcp.status.needs_auth",
-  disabled: "mcp.status.disabled",
-} as const
 
 export const SettingsExtensions: Component<{
   directory?: string
@@ -37,33 +23,7 @@ export const SettingsExtensions: Component<{
   const language = useLanguage()
   const serverSdk = useServerSDK()
   const data = useData()
-  const dialog = useDialog()
   const platform = usePlatform()
-  // MCP connections are per Location, so read and toggle them where the active session runs, as the TUI does. The
-  // names come from the default Location so this page lists only the servers available to all projects.
-  const location = () => (props.directory ? { directory: props.directory } : data.location.default())
-  const toggleMcp = useMcpToggle(() => props.directory)
-
-  // The synced lists follow mcp.status.changed, so a finished sign-in shows up without a refetch.
-  createEffect(() => {
-    if (serverSdk.connection.status() !== "connected") return
-    void data.location.mcp.server.sync(data.location.default()).catch(() => undefined)
-
-    if (props.directory) void data.location.mcp.server.sync(location()).catch(() => undefined)
-  })
-
-  const mcps = createMemo(() => {
-    const active = data.location.mcp.server.list(location())
-
-    return (data.location.mcp.server.list(data.location.default()) ?? [])
-      .map((server) => active?.find((item) => item.name === server.name) ?? server)
-      .toSorted((a, b) => a.name.localeCompare(b.name))
-  })
-
-  const toggle = (name: string) => {
-    if (toggleMcp.isPending) return
-    toggleMcp.mutate(name)
-  }
 
   const [pluginList] = createResource(
     () => serverSdk.connection.status() === "connected",
@@ -112,88 +72,7 @@ export const SettingsExtensions: Component<{
           </Tabs.List>
 
           <Tabs.Content value="mcps">
-            <McpMarketplace fallback={
-            <div class="settings-section">
-              <div class="flex items-center justify-between">
-                <span class="settings-extension-heading text-13-medium">
-                  {language.t("settings.extensions.availableAll")}
-                </span>
-                <span class="text-13-regular text-v2-text-text-muted">
-                  {language.t("settings.extensions.manageConfig")}
-                </span>
-              </div>
-              <SettingsList variant="catalog">
-                <For each={mcps()}>
-                  {(item) => {
-                    const busy = () => {
-                      const target = toggleMcp.isPending ? toggleMcp.variables : undefined
-
-                      return (Predicate.isString(target) ? target : target?.name) === item.name
-                    }
-
-                    // The dot shows the status, as in the MCPs dialog; the words stay for assistive technology.
-                    const label = () =>
-                      item.status.status === "pending" ? undefined : language.t(statusLabels[item.status.status])
-
-                    return (
-                      <div class="settings-extension-row settings-mcp-row" data-status={item.status.status}>
-                        <div class="settings-extension-lead">
-                          <span class="settings-mcp-status">
-                            <span class="mcp-status-dot" data-status={item.status.status} aria-hidden="true" />
-                          </span>
-                          <TruncatedText text={item.name} class="settings-extension-name" />
-                        </div>
-                        <div class="settings-extension-trailing">
-                          <Show when={item.status.status === "failed"}>
-                            <Button
-                              size="small"
-                              variant="ghost-muted"
-                              class="mcp-status-action"
-                              aria-label={language.t("dialog.mcp.error.viewLabel", { name: item.name })}
-                              onClick={() =>
-                                dialog.show(() => <DialogMcp directory={location().directory} server={item.name} />)
-                              }
-                            >
-                              {language.t("dialog.mcp.error.view")}
-                            </Button>
-                          </Show>
-                          <Show
-                            when={item.status.status === "needs_auth" && item.integrationID}
-                            fallback={
-                              <Switch
-                                checked={item.status.status !== "disabled"}
-                                disabled={item.status.status === "pending" || busy()}
-                                description={label()}
-                                class="[&_[data-slot=switch-description]]:sr-only"
-                                onChange={(enabled) => {
-                                  if (toggleMcp.isPending) return
-                                  toggleMcp.mutate({ name: item.name, enabled })
-                                }}
-                              >
-                                <span class="sr-only">{item.name}</span>
-                              </Switch>
-                            }
-                          >
-                            <Button
-                              size="small"
-                              variant="ghost-muted"
-                              class="mcp-status-action"
-                              disabled={busy()}
-                              aria-busy={busy()}
-                              aria-label={language.t("dialog.mcp.signIn.open", { name: item.name })}
-                              onClick={() => toggle(item.name)}
-                            >
-                              {language.t(busy() ? "dialog.mcp.signingIn" : "dialog.mcp.signIn")}
-                            </Button>
-                          </Show>
-                        </div>
-                      </div>
-                    )
-                  }}
-                </For>
-              </SettingsList>
-            </div>
-            } />
+            <McpMarketplace />
           </Tabs.Content>
 
           <Tabs.Content value="plugins">
