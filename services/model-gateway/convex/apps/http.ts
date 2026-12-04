@@ -5,7 +5,7 @@ import { internal } from "../_generated/api"
 import { httpAction, type ActionCtx } from "../_generated/server"
 import { account } from "../gateway"
 import { access, authorize, decide, token, userinfo } from "./signin"
-import { readAssetRouting, readMigrations, readModules, readStorage, readVisibility } from "../lib/apps"
+import { readAssetRouting, readMigrations, readModules, readSchedules, readStorage, readVisibility } from "../lib/apps"
 
 const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers })
@@ -86,6 +86,7 @@ export function appRoutes(http: HttpRouter) {
         modules: readModules(input.modules),
         routing: readAssetRouting(input.assets),
         storage: readStorage(input.storage),
+        schedules: readSchedules(input.schedules),
         migrations: readMigrations(input.migrations),
         visibility: readVisibility(input.visibility),
       }),

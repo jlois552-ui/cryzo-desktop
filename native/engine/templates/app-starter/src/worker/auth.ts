@@ -34,10 +34,17 @@ export function auth(env: Env, request: Request) {
   })
 }
 
-/** Which ways to sign in this app offers, for the sign-in screen. */
-export const signInOptions = (env: Env) => ({ cryzo: Boolean(cryzo(env)), google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) })
+/**
+ * Which provider the sign-in screen's Google button uses, if any. Published apps get Google with no
+ * setup through Cryzo (Cryzo accounts are Google accounts, so Google's screen names Cryzo); the
+ * app's own Google keys take over once added, and Google then shows the app's name. Accounts link
+ * by their verified email, so switching keeps every user's data.
+ */
+export const signInOptions = (env: Env) => ({
+  google: env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? "google" : cryzo(env) ? "cryzo" : null,
+})
 
-/** Sign in with Cryzo, set up by Cryzo on publish. Visitors sign in with their Cryzo account in one click. */
+/** Sign in with Cryzo, set up by Cryzo on publish. `via: "google"` sends visitors straight to Google. */
 function cryzo(env: Env) {
   if (!env.CRYZO_AUTH_URL || !env.CRYZO_CLIENT_ID || !env.CRYZO_CLIENT_SECRET) return undefined
   return {
@@ -48,6 +55,7 @@ function cryzo(env: Env) {
     tokenUrl: `${env.CRYZO_AUTH_URL}/apps/token`,
     userInfoUrl: `${env.CRYZO_AUTH_URL}/apps/userinfo`,
     scopes: ["profile", "email"],
+    authorizationUrlParams: { via: "google" },
     tokenEndpointAuth: { method: "client_secret_post" as const },
   }
 }

@@ -111,6 +111,8 @@ export const finish = internalAction({
     modules: v.array(v.object({ name: v.string(), content: v.string() })),
     routing,
     storage,
+    // Checked by `readSchedules`; an empty list clears the app's schedules.
+    schedules: v.array(v.string()),
     migrations: v.array(v.object({ name: v.string(), hash: v.string() })),
     visibility: v.union(v.literal("private"), v.literal("public")),
   },
@@ -165,6 +167,7 @@ export const finish = internalAction({
     for (const module of modules)
       form.append(module.name, new Blob([module.content], { type: "application/javascript+module" }), module.name)
     await cloudflare(`/workers/scripts/${app.script}`, { method: "PUT", body: form })
+    await cloudflare(`/workers/scripts/${app.script}/schedules`, { method: "PUT", ...json(args.schedules.map((cron) => ({ cron }))) })
     // Only the app's own address serves it, not a second workers.dev one.
     await cloudflare(`/workers/scripts/${app.script}/subdomain`, { method: "POST", ...json({ enabled: false, previews_enabled: false }) })
     await cloudflare("/workers/domains", {

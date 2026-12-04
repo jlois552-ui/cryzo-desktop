@@ -13,6 +13,7 @@ import {
   readMigrations,
   readModules,
   readStorage,
+  readSchedules,
   readVisibility,
   secretProblem,
   slugProblem,
@@ -197,6 +198,18 @@ describe("private apps", () => {
     expect(readVisibility("public")).toBe("public")
     expect(readVisibility("anything")).toBe("private")
     expect(secretProblem("CRYZO_VIEW_KEY", "x")).toBeDefined()
+  })
+
+  test("scheduled jobs reach a private app's own code, and schedules are checked", async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), "cryzo-gate-"))
+    await writeFile(path.join(folder, "index.js"), "export default { fetch: () => new Response(''), scheduled: (controller) => 'ran ' + controller.cron }")
+    await writeFile(path.join(folder, GATE_MODULE), gateModule({ slug: "notes", main: "index.js", routing: { not_found_handling: "none" } }))
+    const module = (await import(path.join(folder, GATE_MODULE))).default as { scheduled(controller: object, env: object, ctx: object): unknown }
+    expect(module.scheduled({ cron: "0 9 * * *" }, {}, {})).toBe("ran 0 9 * * *")
+    expect(readSchedules(undefined)).toEqual([])
+    expect(readSchedules([" 0  9 * * * "])).toEqual(["0 9 * * *"])
+    expect(() => readSchedules(["every day"])).toThrow()
+    expect(() => readSchedules(["* * * * *", "* * * * *", "* * * * *", "* * * * *"])).toThrow()
   })
 
   test("only a browser that opened the owner's link gets in", async () => {

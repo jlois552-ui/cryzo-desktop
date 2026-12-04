@@ -284,9 +284,27 @@ export default {
 ${server ? `    if (first(url.pathname) || (request.method !== "GET" && request.method !== "HEAD")) return app.fetch(request, env, ctx)
     const asset = await env.ASSETS.fetch(request)
     return asset.status === 404 ? app.fetch(request, env, ctx) : asset` : "    return env.ASSETS.fetch(request)"}
-  },
+  },${server ? `
+  // Scheduled jobs come from Cloudflare, not a visitor, so they skip the gate.
+  scheduled(controller, env, ctx) {
+    return app.scheduled?.(controller, env, ctx)
+  },` : ""}
 }
 `
+}
+
+// How many scheduled jobs one app can have: enough for reminders and digests.
+export const MAX_SCHEDULES = 3
+
+/** The app's cron schedules (Wrangler's `triggers.crons`), checked at the HTTP boundary. */
+export function readSchedules(value: unknown) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.length > MAX_SCHEDULES) throw new Error(`An app can have up to ${MAX_SCHEDULES} schedules.`)
+  return value.map((cron) => {
+    const schedule = typeof cron === "string" ? cron.trim().replace(/\s+/g, " ") : ""
+    if (schedule.length > 100 || !/^\S+( \S+){4}$/.test(schedule)) throw new Error(`${JSON.stringify(cron)} isn't a schedule like "0 9 * * *".`)
+    return schedule
+  })
 }
 
 // How many of their own domains one app can have.

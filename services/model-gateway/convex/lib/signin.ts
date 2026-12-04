@@ -81,7 +81,8 @@ document.getElementById('continue').onclick=()=>finish('allow');
 document.getElementById('cancel').onclick=()=>finish('deny');
 document.getElementById('switch').onclick=()=>auth('sign-out',{}).then(google).catch(error=>status.textContent=error.message);
 auth('get-session').then(session=>{
-  if(!session?.user){status.textContent='Sign in to continue.';show('google',true);return}
+  // An app's "Continue with Google" button sends via=google: go straight to Google.
+  if(!session?.user){if(params.get('via')==='google'){status.textContent='Opening Google…';return google().catch(error=>{status.textContent=error.message;show('google',true)})}status.textContent='Sign in to continue.';show('google',true);return}
   // Choosing Google on this page already said yes to this app, so coming back from Google finishes at once.
   if(params.get('go')==='1')return finish('allow');
   status.textContent='Signed in as '+session.user.email+'.';

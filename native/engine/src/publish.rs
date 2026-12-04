@@ -689,7 +689,7 @@ async fn deploy(
         reqwest::Method::POST,
         "apps/publish/finish",
         Some(account),
-        json!({"slug":slug,"jwt":token,"modules":server.modules,"assets":server.assets,"storage":server.storage,"migrations":migrations,"visibility":visibility}),
+        json!({"slug":slug,"jwt":token,"modules":server.modules,"assets":server.assets,"storage":server.storage,"schedules":server.schedules,"migrations":migrations,"visibility":visibility}),
     )
     .await?;
     let url = finished["url"]
@@ -722,6 +722,8 @@ struct Worker {
     assets: Map<String, Value>,
     /// The binding names the code uses for its database and its file bucket, if it has one.
     storage: Value,
+    /// Its scheduled jobs: Wrangler's `triggers.crons`, or null.
+    schedules: Value,
 }
 
 /// The app's server code. The Cloudflare Vite plugin builds it into `dist/<name>/` next to the
@@ -783,6 +785,7 @@ fn worker(root: &Path, output: &Path) -> Result<Worker> {
         modules,
         assets,
         storage,
+        schedules: settings["triggers"]["crons"].clone(),
     })
 }
 
@@ -1029,7 +1032,7 @@ mod tests {
         write("dist/client/.assetsignore", "wrangler.json");
         write(
             "dist/app/wrangler.json",
-            r#"{"main":"index.js","assets":{"not_found_handling":"single-page-application","run_worker_first":["/api/*"],"directory":"../client"},"d1_databases":[{"binding":"DATA"}],"r2_buckets":[{"binding":"FILES"}]}"#,
+            r#"{"main":"index.js","assets":{"not_found_handling":"single-page-application","run_worker_first":["/api/*"],"directory":"../client"},"d1_databases":[{"binding":"DATA"}],"r2_buckets":[{"binding":"FILES"}],"triggers":{"crons":["0 9 * * *"]}}"#,
         );
         write("dist/app/index.js", "import('./assets/a.js')");
         write("dist/app/index.js.map", "{}");
@@ -1057,6 +1060,7 @@ mod tests {
             json!({"not_found_handling":"single-page-application","run_worker_first":["/api/*"]})
         );
         assert_eq!(server.storage, json!({"database":"DATA","files":"FILES"}));
+        assert_eq!(server.schedules, json!(["0 9 * * *"]));
     }
 
     #[test]
