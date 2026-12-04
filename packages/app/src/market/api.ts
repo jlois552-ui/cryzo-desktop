@@ -25,6 +25,7 @@ export type Provider = { channel: Channel; configured: boolean; pending: boolean
 export type Target = { channel: Channel; connectedAccountId: string; content?: string }
 export type Options = {
   redditCommunity?: string
+  youtubeDescription?: string
   youtubeTitle?: string
   youtubePrivacy?: string
   tiktokMode?: "direct" | "draft"

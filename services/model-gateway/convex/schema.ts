@@ -11,6 +11,7 @@ export const channel = v.union(
   v.literal("reddit"),
 )
 export const options = v.object({
+  youtubeDescription: v.optional(v.string()),
   redditCommunity: v.optional(v.string()),
   youtubeTitle: v.optional(v.string()),
   youtubePrivacy: v.optional(v.string()),
@@ -45,6 +46,8 @@ export default defineSchema({
     // Sealed OAuth tokens (lib/crypto). Never returned to clients.
     token: v.string(),
     expiresAt: v.optional(v.number()),
+    // When the network first refused a token refresh, usually because the user revoked Cryzo's access there.
+    needsReconnectAt: v.optional(v.number()),
     refreshable: v.boolean(),
     needsReconnect: v.optional(v.boolean()),
     // Facebook Page, Instagram account or LinkedIn member/organization that posts and analytics use.

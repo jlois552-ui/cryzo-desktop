@@ -159,7 +159,7 @@ export const upsertAccount = internalMutation({
         ...target,
         createdAt: Date.now(),
       }))
-    if (row) await ctx.db.patch(row._id, { ...tokens, ...target, needsReconnect: false })
+    if (row) await ctx.db.patch(row._id, { ...tokens, ...target, needsReconnect: false, needsReconnectAt: undefined })
     await clearAnalytics(ctx, args.user, connectedAccountId)
     await schedule(ctx, accountId, args.expiresAt, args.refreshable)
     return connectedAccountId
@@ -171,7 +171,7 @@ export const saveTokens = internalMutation({
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.accountId)
     if (!row) return null
-    await ctx.db.patch(row._id, { token: args.token, expiresAt: args.expiresAt, needsReconnect: false })
+    await ctx.db.patch(row._id, { token: args.token, expiresAt: args.expiresAt, needsReconnect: false, needsReconnectAt: undefined })
     await schedule(ctx, row._id, args.expiresAt, row.refreshable)
     return null
   },
@@ -180,7 +180,11 @@ export const saveTokens = internalMutation({
 export const flagReconnect = internalMutation({
   args: { accountId: v.id("marketAccounts") },
   handler: async (ctx, args) => {
-    if (await ctx.db.get(args.accountId)) await ctx.db.patch(args.accountId, { needsReconnect: true })
+    const row = await ctx.db.get(args.accountId)
+    if (!row) return null
+    await ctx.db.patch(row._id, { needsReconnect: true, needsReconnectAt: row.needsReconnectAt ?? Date.now() })
+    // Revoked access means the stored reports can no longer be kept current, so they go now.
+    await clearAnalytics(ctx, row.user, row.connectedAccountId)
     return null
   },
 })
@@ -719,16 +723,27 @@ export const analytics = internalQuery({
       .unique(),
 })
 
-/** YouTube's API policy allows keeping API data for at most 30 days, so reports not refreshed since then are deleted. */
+/** YouTube's API policy allows keeping API data for at most 30 days, so reports not refreshed since then are
+ * deleted. A channel whose access was revoked at the network (refreshes refused for 25 days) is deleted too,
+ * inside the policy's 30 days for deleting a revoking user's data. */
 export const pruneAnalytics = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const cutoff = Date.now() - 30 * 24 * 60 * 60_000
+    const day = 24 * 60 * 60_000
     const rows = await ctx.db
       .query("marketAnalytics")
-      .filter((q) => q.lt(q.field("updatedAt"), cutoff))
+      .filter((q) => q.lt(q.field("updatedAt"), Date.now() - 30 * day))
       .take(500)
     await Promise.all(rows.map((row) => ctx.db.delete(row._id)))
+    const revoked = await ctx.db
+      .query("marketAccounts")
+      // Convex orders a missing field before every number, so rows without the flag need excluding.
+      .filter((q) => q.and(q.gt(q.field("needsReconnectAt"), 0), q.lt(q.field("needsReconnectAt"), Date.now() - 25 * day)))
+      .take(100)
+    for (const row of revoked) {
+      await ctx.db.delete(row._id)
+      await clearAnalytics(ctx, row.user, row.connectedAccountId)
+    }
     return null
   },
 })

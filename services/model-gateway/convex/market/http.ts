@@ -106,7 +106,7 @@ export function marketRoutes(http: HttpRouter) {
     }),
   )
   post("accounts/disconnect", (ctx, user, input) =>
-    ctx.runMutation(internal.market.store.removeAccount, { user, connectedAccountId: text(input.connectedAccountId, "channel") }),
+    ctx.runAction(internal.market.worker.disconnect, { user, connectedAccountId: text(input.connectedAccountId, "channel") }),
   )
   get("accounts/targets", (ctx, user, input) =>
     ctx.runAction(internal.market.worker.targets, { user, connectedAccountId: text(input.connectedAccountId, "channel") }),

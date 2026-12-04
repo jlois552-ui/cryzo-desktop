@@ -60,6 +60,19 @@ export const refreshAccount = internalAction({
   },
 })
 
+/** Revokes the network's token where it supports that, then deletes the channel and its stored data. */
+export const disconnect = internalAction({
+  args: { user: v.string(), connectedAccountId: v.string() },
+  handler: async (ctx, args): Promise<null> => {
+    const account: Account | null = await ctx.runQuery(internal.market.store.account, args)
+    const revoke = account && providers[account.channel].revoke
+    // A token the user already revoked at the network fails here; the data is deleted either way.
+    if (revoke) await revoke(await open<Tokens>(account.token)).catch(() => null)
+    await ctx.runMutation(internal.market.store.removeAccount, args)
+    return null
+  },
+})
+
 /** Pages, organizations or business accounts the connection can post as. Tokens stay on the server. */
 export const targets = internalAction({
   args: { user: v.string(), connectedAccountId: v.string() },

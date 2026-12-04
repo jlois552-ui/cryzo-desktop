@@ -60,12 +60,30 @@ const brand: Record<Channel, { color: string; mark: string }> = {
   linkedin: { color: "#0A66C2", mark: "in" },
   facebook: { color: "#1877F2", mark: "f" },
   instagram: { color: "#E1306C", mark: "IG" },
-  youtube: { color: "#FF0000", mark: "▶" },
+  youtube: { color: "#FF0000", mark: "" },
   tiktok: { color: "#010101", mark: "♪" },
   reddit: { color: "#FF4500", mark: "r" },
 }
 
+/** YouTube's full-color icon exactly as YouTube draws it. Its branding guidelines forbid recoloring, outlines, shadows or
+ * changing its proportions, so it keeps its own shape on a white background instead of the round badge, and the badge's
+ * size class sets only its height. */
+function YouTubeIcon(props: { class?: string }) {
+  return (
+    <span class={`inline-flex shrink-0 rounded-[3px] bg-white p-px ${props.class ?? "size-4"} !w-auto min-h-[14px]`} aria-hidden="true">
+      <svg viewBox="0 0 28.57 20" class="h-full w-auto">
+        <path
+          fill="#FF0000"
+          d="M27.973 3.123A3.578 3.578 0 0 0 25.447.597C23.22 0 14.285 0 14.285 0S5.35 0 3.123.597A3.578 3.578 0 0 0 .597 3.123C0 5.35 0 10 0 10s0 4.65.597 6.877a3.578 3.578 0 0 0 2.526 2.526C5.35 20 14.285 20 14.285 20s8.935 0 11.162-.597a3.578 3.578 0 0 0 2.526-2.526C28.57 14.65 28.57 10 28.57 10s-.003-4.65-.597-6.877Z"
+        />
+        <path fill="#FFFFFF" d="M11.425 14.285 18.848 10l-7.423-4.285v8.57Z" />
+      </svg>
+    </span>
+  )
+}
+
 export function NetworkBadge(props: { channel: Channel; class?: string }) {
+  if (props.channel === "youtube") return <YouTubeIcon class={props.class} />
   return (
     <span
       class={`grid shrink-0 place-items-center rounded-full font-semibold text-white ring-2 ring-v2-background-bg-base ${props.class ?? "size-4 text-[8px] leading-none"}`}

@@ -200,6 +200,7 @@ export const dict = {
   "market.editor.tiktok.videoRequired":
     "Attach exactly one video for TikTok. Upload a file or select it from the media library. A caption is optional.",
   "market.editor.when": "Date and time",
+  "market.editor.youtubeDescription": "YouTube description",
   "market.editor.redditCommunity": "Subreddit",
   "market.editor.youtubeTitle": "YouTube title",
   "market.editor.youtubePrivacy": "YouTube visibility",

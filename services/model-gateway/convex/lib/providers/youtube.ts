@@ -65,7 +65,7 @@ export const youtube: Provider = {
       json: {
         snippet: {
           title: clean(job.options.youtubeTitle?.trim() || job.content.split("\n")[0] || "Untitled").slice(0, 100),
-          description: clean(job.content).slice(0, 5000),
+          description: clean(job.options.youtubeDescription ?? job.content).slice(0, 5000),
           categoryId: "22",
         },
         status: { privacyStatus: job.options.youtubePrivacy || "public", selfDeclaredMadeForKids: false },
@@ -98,6 +98,11 @@ export const youtube: Provider = {
         body: await bytes(thumbnail.url, 0, thumbnail.size - 1),
       }).catch(() => null)
     return { id, url: `https://www.youtube.com/watch?v=${id}` }
+  },
+  // YouTube's developer policies require revoking the token as soon as the user disconnects in the app.
+  // Revoking the refresh token also ends every access token issued from it.
+  revoke: async (current) => {
+    await request("https://oauth2.googleapis.com/revoke", { method: "POST", form: { token: current.refresh ?? current.access } })
   },
   metrics: async (input) =>
     youtubeMetrics(

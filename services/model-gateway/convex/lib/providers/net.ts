@@ -66,6 +66,8 @@ export type Provider = {
   publish(job: Job, send: Send): Promise<Sent>
   status?(job: Job, remoteId: string, send: Send): Promise<Status>
   metrics(input: Measure): Promise<Measured>
+  /** Withdraws Cryzo's access at the network when the user disconnects the channel. */
+  revoke?(tokens: Tokens): Promise<void>
 }
 
 /** Networks or features still waiting on platform approval, from MARKET_PENDING (for example "reddit,linkedin-page"). */

@@ -429,6 +429,20 @@ export function PostEditor(props: {
                     onInput={(event) => setState("options", "youtubeTitle", event.currentTarget.value)}
                   />
                 </label>
+                {/* YouTube's API policies require uploads to let the user set the title, description and privacy. */}
+                <label class={`${label} col-span-2`}>
+                  {language.t("market.editor.youtubeDescription")}
+                  <textarea
+                    class="h-20 w-full resize-y rounded-[8px] border border-v2-border-border-base bg-v2-background-bg-base px-3 py-2 text-[13px] text-v2-text-text-base"
+                    maxLength={5000}
+                    value={
+                      state.options.youtubeDescription ??
+                      (state.targets.find((target) => target.channel === "youtube")?.content?.trim() || state.content)
+                    }
+                    disabled={locked}
+                    onInput={(event) => setState("options", "youtubeDescription", event.currentTarget.value)}
+                  />
+                </label>
                 <label class={label}>
                   {language.t("market.editor.youtubePrivacy")}
                   <select

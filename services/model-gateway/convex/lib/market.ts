@@ -20,6 +20,8 @@ export function isChannel(value: unknown): value is Channel {
 
 export type Target = { channel: Channel; connectedAccountId: string; content?: string }
 export type Options = {
+  /** The video's YouTube description; the post text when the user left it untouched. */
+  youtubeDescription?: string
   redditCommunity?: string
   youtubeTitle?: string
   youtubePrivacy?: string
