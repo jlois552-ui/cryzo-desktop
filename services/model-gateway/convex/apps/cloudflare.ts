@@ -4,6 +4,7 @@
 // The Cloudflare API token stays here; the desktop and the app never see it.
 import { v } from "convex/values"
 import { internal } from "../_generated/api"
+import type { Doc } from "../_generated/dataModel"
 import { internalAction, type ActionCtx } from "../_generated/server"
 import {
   bucketName,
@@ -24,7 +25,7 @@ import { sha256 } from "../lib/signin"
 
 const API = "https://api.cloudflare.com/client/v4"
 
-function config() {
+export function config() {
   const account = process.env.CLOUDFLARE_ACCOUNT_ID?.trim()
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim()
   const zone = process.env.CLOUDFLARE_ZONE_ID?.trim()
@@ -34,9 +35,9 @@ function config() {
 }
 
 /** Calls Cloudflare's API: zone paths as they are, everything else under the account. */
-async function cloudflare(path: string, init: RequestInit = {}) {
+export async function cloudflare(path: string, init: RequestInit = {}) {
   const settings = config()
-  const response = await fetch(path.startsWith("/zones/") ? `${API}${path}` : `${API}/accounts/${settings.account}${path}`, {
+  const response = await fetch(/^\/zones([/?]|$)/.test(path) ? `${API}${path}` : `${API}/accounts/${settings.account}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${settings.token}`, ...init.headers },
     signal: AbortSignal.timeout(60_000),
@@ -48,7 +49,7 @@ async function cloudflare(path: string, init: RequestInit = {}) {
   return body.result as Record<string, unknown>
 }
 
-const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body), headers: { "Content-Type": "application/json" } })
+export const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body), headers: { "Content-Type": "application/json" } })
 
 type Begun = { jwt: string; buckets: string[][]; upload: string; warning?: string }
 
@@ -188,6 +189,12 @@ export const finish = internalAction({
         method: "PUT",
         ...json({ name: "CRYZO_VIEW_KEY", text: viewKey, type: "secret_text" }),
       })
+    // Domains the user bought for this address serve it again after it was unpublished.
+    for (const bought of await ctx.runQuery(internal.apps.store.boughtDomains, { slug: args.slug }))
+      if (bought.status === "active" && bought.zoneId) await attachBought(bought.domain, bought.zoneId, app.script)
+    // The version now live (code, files and the secrets above) is kept to come back to.
+    const live = await liveVersion(app.script)
+    if (live) await ctx.runMutation(internal.apps.store.addVersion, { user: args.user, slug: args.slug, versionId: live, visibility: args.visibility })
     // The migrations now run on the live database the first time the new code serves a request.
     await ctx.runMutation(internal.apps.store.update, {
       user: args.user,
@@ -212,11 +219,149 @@ export const view = internalAction({
   handler: async (ctx, args): Promise<{ url: string; visibility: "private" | "public" }> => {
     const app = await ctx.runQuery(internal.apps.store.get, { user: args.user, slug: args.slug })
     if (!app?.url) throw new Error("This app isn't published.")
+    // The app's own domain, when it has one that works, is the address people know it by.
+    const url = (await ownDomain(ctx, args.slug)) ?? app.url
     if (app.visibility === "private" && app.viewKey)
-      return { url: await viewLink(app.url, args.slug, app.viewKey), visibility: "private" }
-    return { url: app.url, visibility: "public" }
+      return { url: await viewLink(url, args.slug, app.viewKey), visibility: "private" }
+    return { url, visibility: "public" }
   },
 })
+
+async function ownDomain(ctx: ActionCtx, slug: string) {
+  const bought = (await ctx.runQuery(internal.apps.store.boughtDomains, { slug })).find((row) => row.status === "active")
+  if (bought) return `https://${bought.domain}`
+  const added = (await ctx.runQuery(internal.apps.store.domains, { slug })).find((row) => row.active)
+  return added && `https://${added.hostname}`
+}
+
+/** The Worker version serving all of the app's traffic now. */
+async function liveVersion(script: string) {
+  const result = (await cloudflare(`/workers/scripts/${script}/deployments`)) as {
+    deployments?: { versions?: { version_id?: string; percentage?: number }[] }[]
+  }
+  return result.deployments?.[0]?.versions?.find((version) => version.percentage === 100)?.version_id
+}
+
+// Versions, like ChatGPT Sites: every publish is kept, and the owner can put an earlier one back.
+// Only the code, files and settings go back; the database keeps everything written since.
+
+type Version = { number: number; publishedAt: number; visibility: "private" | "public"; live: boolean }
+
+export const versions = internalAction({
+  args: { user: v.string(), slug: v.string() },
+  handler: async (ctx, args): Promise<Version[]> => {
+    const app = await published(ctx, args.user, args.slug)
+    const live = await liveVersion(app.script)
+    const rows: Doc<"appVersions">[] = await ctx.runQuery(internal.apps.store.versions, { slug: args.slug })
+    return rows.map((row) => ({
+      number: row.number,
+      publishedAt: row.publishedAt,
+      visibility: row.visibility,
+      live: row.versionId === live,
+    }))
+  },
+})
+
+export const restoreVersion = internalAction({
+  args: { user: v.string(), slug: v.string(), number: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const app = await published(ctx, args.user, args.slug)
+    const row = (await ctx.runQuery(internal.apps.store.versions, { slug: args.slug })).find((version) => version.number === args.number)
+    if (!row) throw new Error("That version is no longer kept.")
+    await cloudflare(`/workers/scripts/${app.script}/deployments`, {
+      method: "POST",
+      ...json({ strategy: "percentage", versions: [{ version_id: row.versionId, percentage: 100 }] }),
+    })
+    // The version brings back who could open it then, since a private one carries its gate.
+    await ctx.runMutation(internal.apps.store.update, { user: args.user, slug: args.slug, visibility: row.visibility })
+  },
+})
+
+// Analytics, like ChatGPT Sites: visits and page views from Cloudflare's own request log for the
+// app's addresses, so apps need no tracking code and visitors no cookies.
+
+const DAY = 86_400_000
+
+export const analytics = internalAction({
+  args: { user: v.string(), slug: v.string(), days: v.number() },
+  handler: async (ctx, args) => {
+    const settings = config()
+    await published(ctx, args.user, args.slug)
+    const days = Math.min(Math.max(Math.round(args.days), 1), 30)
+    const hosts = [
+      `${args.slug}.${settings.domain}`,
+      ...(await ctx.runQuery(internal.apps.store.domains, { slug: args.slug })).map((row) => row.hostname),
+      ...(await ctx.runQuery(internal.apps.store.boughtDomains, { slug: args.slug })).flatMap((row) => [row.domain, `www.${row.domain}`]),
+    ]
+    const until = new Date(Math.ceil(Date.now() / DAY) * DAY)
+    const since = new Date(until.getTime() - days * DAY)
+    const query = `query($zone: String!, $since: Time!, $until: Time!, $hosts: [String!]) {
+  viewer { zones(filter: { zoneTag: $zone }) {
+    pages: httpRequestsAdaptiveGroups(limit: 100, orderBy: [date_ASC], filter: {
+      datetime_geq: $since, datetime_lt: $until, clientRequestHTTPHost_in: $hosts,
+      edgeResponseContentTypeName: "html", edgeResponseStatus: 200, requestSource: "eyeball"
+    }) { count sum { visits } dimensions { date } }
+  } }
+}`
+    const response = await fetch(`${API}/graphql`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${settings.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables: { zone: settings.zone, since: since.toISOString(), until: until.toISOString(), hosts } }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    const body = (await response.json().catch(() => null)) as {
+      data?: { viewer?: { zones?: { pages?: { count: number; sum: { visits: number }; dimensions: { date: string } }[] }[] } }
+      errors?: { message?: string }[] | null
+    } | null
+    if (!response.ok || body?.errors?.length || !body?.data)
+      throw new Error(`Cloudflare couldn't give the app's analytics: ${body?.errors?.[0]?.message ?? response.status}`)
+    const rows = body.data.viewer?.zones?.[0]?.pages ?? []
+    // Every day of the range, including the ones nobody visited.
+    return Array.from({ length: days }, (_, index) => {
+      const date = new Date(since.getTime() + index * DAY).toISOString().slice(0, 10)
+      const row = rows.find((candidate) => candidate.dimensions.date === date)
+      return { date, visits: row?.sum.visits ?? 0, views: row?.count ?? 0 }
+    })
+  },
+})
+
+// People the owner lets into a private app: they sign in with Cryzo at the app's address, and
+// the app's gate asks the gateway whether their address was invited (see `access` in signin.ts).
+
+export const invites = internalAction({
+  args: { user: v.string(), slug: v.string() },
+  handler: async (ctx, args): Promise<string[]> => {
+    await published(ctx, args.user, args.slug)
+    return ctx.runQuery(internal.apps.store.invites, { slug: args.slug })
+  },
+})
+
+export const invite = internalAction({
+  args: { user: v.string(), slug: v.string(), email: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    const email = args.email.trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error("Enter an email address.")
+    await published(ctx, args.user, args.slug)
+    await ctx.runMutation(internal.apps.store.invite, { slug: args.slug, email })
+  },
+})
+
+export const uninvite = internalAction({
+  args: { user: v.string(), slug: v.string(), email: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    await published(ctx, args.user, args.slug)
+    await ctx.runMutation(internal.apps.store.uninvite, { slug: args.slug, email: args.email.trim().toLowerCase() })
+  },
+})
+
+/** Serves a domain in Cryzo's own account (one bought through Cryzo) and its www from the app's Worker. */
+export async function attachBought(domain: string, zoneId: string, script: string) {
+  for (const hostname of [domain, `www.${domain}`])
+    await cloudflare("/workers/domains", {
+      method: "PUT",
+      ...json({ environment: "production", hostname, service: script, zone_id: zoneId }),
+    })
+}
 
 /** Takes the app offline and deletes its database, freeing the user's app slot. */
 export const unpublish = internalAction({

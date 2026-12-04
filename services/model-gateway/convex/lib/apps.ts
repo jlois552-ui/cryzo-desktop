@@ -193,6 +193,7 @@ export function gateModule(input: { slug: string; main?: string; routing: AssetR
 const FIRST = ${JSON.stringify(input.routing.run_worker_first ?? false)}
 const VISIT = ${VISIT_DAYS * 86_400}
 const COOKIE = "__Host-cryzo_view"
+const STATE = "__Host-cryzo_state"
 const encoder = new TextEncoder()
 
 async function sign(key, text) {
@@ -210,11 +211,56 @@ async function valid(env, purpose, token) {
   return expected.byteLength === given.byteLength && expected.reduce((difference, byte, index) => difference | (byte ^ given[index]), 0) === 0
 }
 
-function page(status, title, text) {
+function page(status, title, text, action) {
   const html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>" + title +
     "</title><body style='font:16px system-ui;max-width:32rem;margin:20vh auto;padding:0 1.5rem;color:#222'><h1 style='font-size:1.25rem'>" +
-    title + "</h1><p>" + text + "</p>"
+    title + "</h1><p>" + text + "</p>" + (action
+      ? "<p><a href='/__cryzo/signin' style='display:inline-block;padding:.6rem 1rem;border-radius:.6rem;background:#111;color:#fff;text-decoration:none'>Sign in with Cryzo</a></p>"
+      : "")
   return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })
+}
+
+function cookies(request, name) {
+  const found = (request.headers.get("Cookie") ?? "").split(/;\\s*/).find((part) => part.startsWith(name + "="))
+  return found?.slice(name.length + 1)
+}
+
+async function admit(env) {
+  const expires = Math.floor(Date.now() / 1000) + VISIT
+  const visit = expires + "." + (await sign(env.CRYZO_VIEW_KEY, "visit." + SLUG + "." + expires))
+  return new Response(null, {
+    status: 303,
+    headers: { Location: "/", "Cache-Control": "no-store", "Set-Cookie": COOKIE + "=" + visit + "; Max-Age=" + VISIT + "; Path=/; Secure; HttpOnly; SameSite=Lax" },
+  })
+}
+
+// Invited people sign in with Cryzo here; Cryzo says whether their address was invited.
+async function signin(request, env) {
+  const url = new URL(request.url)
+  const back = url.origin + "/__cryzo/callback"
+  if (url.pathname === "/__cryzo/signin") {
+    const state = crypto.randomUUID()
+    const target = new URL(env.CRYZO_AUTH_URL + "/apps/authorize")
+    target.search = new URLSearchParams({ response_type: "code", client_id: SLUG, redirect_uri: back, state }).toString()
+    return new Response(null, {
+      status: 302,
+      headers: { Location: target.toString(), "Cache-Control": "no-store", "Set-Cookie": STATE + "=" + state + "; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax" },
+    })
+  }
+  const state = cookies(request, STATE)
+  if (!state || url.searchParams.get("state") !== state || !url.searchParams.get("code"))
+    return page(400, "Sign-in didn't finish", "Open the app's address and sign in again.")
+  const token = await fetch(env.CRYZO_AUTH_URL + "/apps/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", code: url.searchParams.get("code"), redirect_uri: back, client_id: SLUG, client_secret: env.CRYZO_CLIENT_SECRET ?? "" }),
+  }).then((response) => response.json()).catch(() => ({}))
+  if (!token.access_token) return page(400, "Sign-in didn't finish", "Open the app's address and sign in again.")
+  const access = await fetch(env.CRYZO_AUTH_URL + "/apps/access", { method: "POST", headers: { Authorization: "Bearer " + token.access_token } })
+    .then((response) => response.json()).catch(() => ({}))
+  if (!access.allowed)
+    return page(403, "You don't have access", "This app is private. Ask its owner to invite " + String(access.email ?? "your address").replace(/[<>&"']/g, "") + ".")
+  return admit(env)
 }
 
 function first(path) {
@@ -230,16 +276,11 @@ export default {
     if (url.pathname === "/__cryzo/open") {
       if (!(await valid(env, "open", url.searchParams.get("t"))))
         return page(403, "This link has expired", "Open the app again from Cryzo to get a new link.")
-      const expires = Math.floor(Date.now() / 1000) + VISIT
-      const visit = expires + "." + (await sign(env.CRYZO_VIEW_KEY, "visit." + SLUG + "." + expires))
-      return new Response(null, {
-        status: 303,
-        headers: { Location: "/", "Cache-Control": "no-store", "Set-Cookie": COOKIE + "=" + visit + "; Max-Age=" + VISIT + "; Path=/; Secure; HttpOnly; SameSite=Lax" },
-      })
+      return admit(env)
     }
-    const cookie = (request.headers.get("Cookie") ?? "").split(/;\\s*/).find((part) => part.startsWith(COOKIE + "="))
-    if (!(await valid(env, "visit", cookie?.slice(COOKIE.length + 1))))
-      return page(401, "This app is private", "Only its owner can open it. If it's yours, open it from Cryzo.")
+    if (url.pathname === "/__cryzo/signin" || url.pathname === "/__cryzo/callback") return signin(request, env)
+    if (!(await valid(env, "visit", cookies(request, COOKIE))))
+      return page(401, "This app is private", "Only its owner and people they invite can open it.", true)
 ${server ? `    if (first(url.pathname) || (request.method !== "GET" && request.method !== "HEAD")) return app.fetch(request, env, ctx)
     const asset = await env.ASSETS.fetch(request)
     return asset.status === 404 ? app.fetch(request, env, ctx) : asset` : "    return env.ASSETS.fetch(request)"}

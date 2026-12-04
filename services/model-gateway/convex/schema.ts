@@ -154,11 +154,13 @@ export default defineSchema({
     publishedAt: v.optional(v.number()),
     // Private apps open only through the owner's link from Cryzo; apps from before this was added are public.
     visibility: v.optional(v.union(v.literal("private"), v.literal("public"))),
-    // SHA-256 of the app's CRYZO_CLIENT_SECRET, which it shows Cryzo's sign-in to redeem a code. The secret itself is kept only by the app.
-    signinHash: v.optional(v.string()),
     // Signs a private app's links. It is also the app's CRYZO_VIEW_KEY secret, which its gate checks.
     viewKey: v.optional(v.string()),
+    // SHA-256 of the app's CRYZO_CLIENT_SECRET, which it shows Cryzo's sign-in to redeem a code. The secret itself is kept only by the app.
+    signinHash: v.optional(v.string()),
   })
+    .index("by_slug", ["slug"])
+    .index("by_user", ["user"]),
   // The user's own domains for a published app, served through Cloudflare for SaaS.
   appDomains: defineTable({
     hostname: v.string(),
@@ -185,6 +187,29 @@ export default defineSchema({
   })
     .index("by_hash", ["hash"])
     .index("by_expiry", ["expiresAt"]),
-    .index("by_slug", ["slug"])
-    .index("by_user", ["user"]),
+  // Each publish of an app, newest last, so the owner can put an earlier one back live. The code,
+  // files and settings live in Cloudflare as a Worker version; the database is never rolled back.
+  appVersions: defineTable({
+    slug: v.string(),
+    user: v.string(),
+    number: v.number(),
+    versionId: v.string(),
+    publishedAt: v.number(),
+    visibility: v.union(v.literal("private"), v.literal("public")),
+  }).index("by_slug_and_number", ["slug", "number"]),
+  // People the owner lets into a private app. They sign in with Cryzo using this address.
+  appInvites: defineTable({ slug: v.string(), email: v.string() }).index("by_slug_and_email", ["slug", "email"]),
+  // Domains bought through Cryzo. They're registered to the user (their contact details go to the
+  // registry, never here) in Cryzo's Cloudflare account, and serve one of their apps.
+  boughtDomains: defineTable({
+    domain: v.string(),
+    user: v.string(),
+    slug: v.string(),
+    zoneId: v.optional(v.string()),
+    status: v.union(v.literal("registering"), v.literal("active"), v.literal("failed")),
+    expiresAt: v.optional(v.number()),
+    error: v.optional(v.string()),
+  })
+    .index("by_domain", ["domain"])
+    .index("by_slug", ["slug"]),
 })

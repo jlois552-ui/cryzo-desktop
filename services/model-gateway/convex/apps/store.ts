@@ -99,6 +99,17 @@ export const remove = internalMutation({
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .take(50)
     for (const domain of domains) await ctx.db.delete(domain._id)
+    // Its versions and invites go with it. Domains it bought stay the user's, and come back when
+    // an app is published at this address again.
+    const versions = await ctx.db
+      .query("appVersions")
+      .withIndex("by_slug_and_number", (q) => q.eq("slug", args.slug))
+      .take(100)
+    const invites = await ctx.db
+      .query("appInvites")
+      .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug))
+      .take(100)
+    for (const row of [...versions, ...invites]) await ctx.db.delete(row._id)
   },
 })
 
@@ -146,5 +157,135 @@ export const removeDomain = internalMutation({
       .withIndex("by_hostname", (q) => q.eq("hostname", args.hostname))
       .unique()
     if (row) await ctx.db.delete(row._id)
+  },
+})
+
+// How many earlier publishes an app keeps to go back to.
+const KEPT_VERSIONS = 20
+
+export const addVersion = internalMutation({
+  args: { user: v.string(), slug: v.string(), versionId: v.string(), visibility: v.union(v.literal("private"), v.literal("public")) },
+  handler: async (ctx, args) => {
+    const last = await ctx.db
+      .query("appVersions")
+      .withIndex("by_slug_and_number", (q) => q.eq("slug", args.slug))
+      .order("desc")
+      .first()
+    await ctx.db.insert("appVersions", { ...args, number: (last?.number ?? 0) + 1, publishedAt: Date.now() })
+    const old = await ctx.db
+      .query("appVersions")
+      .withIndex("by_slug_and_number", (q) => q.eq("slug", args.slug))
+      .order("desc")
+      .collect()
+    for (const row of old.slice(KEPT_VERSIONS)) await ctx.db.delete(row._id)
+  },
+})
+
+export const versions = internalQuery({
+  args: { slug: v.string() },
+  handler: (ctx, args) =>
+    ctx.db
+      .query("appVersions")
+      .withIndex("by_slug_and_number", (q) => q.eq("slug", args.slug))
+      .order("desc")
+      .take(KEPT_VERSIONS),
+})
+
+const MAX_INVITES = 50
+
+export const invites = internalQuery({
+  args: { slug: v.string() },
+  handler: async (ctx, args) =>
+    (
+      await ctx.db
+        .query("appInvites")
+        .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug))
+        .take(MAX_INVITES)
+    ).map((row) => row.email),
+})
+
+export const invite = internalMutation({
+  args: { slug: v.string(), email: v.string() },
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("appInvites")
+      .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug).eq("email", args.email))
+      .unique()
+    if (existing) return
+    const count = (
+      await ctx.db
+        .query("appInvites")
+        .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug))
+        .take(MAX_INVITES)
+    ).length
+    if (count >= MAX_INVITES) throw new Error(`An app can have up to ${MAX_INVITES} invited people.`)
+    await ctx.db.insert("appInvites", args)
+  },
+})
+
+export const uninvite = internalMutation({
+  args: { slug: v.string(), email: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("appInvites")
+      .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug).eq("email", args.email))
+      .unique()
+    if (row) await ctx.db.delete(row._id)
+  },
+})
+
+/** Whether the person signed in to Cryzo may open this private app: its owner, or someone invited. */
+export const allowed = internalQuery({
+  args: { slug: v.string(), user: v.string(), email: v.string() },
+  handler: async (ctx, args) => {
+    const app = await ctx.db
+      .query("cloudApps")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .unique()
+    if (!app) return false
+    if (app.user === args.user) return true
+    const invited = await ctx.db
+      .query("appInvites")
+      .withIndex("by_slug_and_email", (q) => q.eq("slug", args.slug).eq("email", args.email.toLowerCase()))
+      .unique()
+    return invited !== null
+  },
+})
+
+export const boughtDomains = internalQuery({
+  args: { slug: v.string() },
+  handler: (ctx, args) =>
+    ctx.db
+      .query("boughtDomains")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .take(20),
+})
+
+export const boughtDomain = internalQuery({
+  args: { domain: v.string() },
+  handler: (ctx, args) =>
+    ctx.db
+      .query("boughtDomains")
+      .withIndex("by_domain", (q) => q.eq("domain", args.domain))
+      .unique(),
+})
+
+export const saveBoughtDomain = internalMutation({
+  args: {
+    domain: v.string(),
+    user: v.string(),
+    slug: v.string(),
+    zoneId: v.optional(v.string()),
+    status: v.union(v.literal("registering"), v.literal("active"), v.literal("failed")),
+    expiresAt: v.optional(v.number()),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db
+      .query("boughtDomains")
+      .withIndex("by_domain", (q) => q.eq("domain", args.domain))
+      .unique()
+    if (row) await ctx.db.patch(row._id, args)
+    else await ctx.db.insert("boughtDomains", args)
   },
 })

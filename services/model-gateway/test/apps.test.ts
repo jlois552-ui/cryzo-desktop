@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { convexTest } from "convex-test"
 import schema from "../convex/schema"
 import { internal } from "../convex/_generated/api"
@@ -19,6 +19,7 @@ import {
   viewLink,
   type AssetRouting,
 } from "../convex/lib/apps"
+import { domainProblem, priced } from "../convex/lib/domains"
 
 const modules = {
   "../convex/apps/store.ts": () => import("../convex/apps/store"),
@@ -145,6 +146,26 @@ describe("app storage", () => {
 describe("private apps", () => {
   const key = "k".repeat(64)
   const site = "https://notes.cryzo.dev"
+  // Stands in for Cryzo's sign-in: code "friend" is an invited person, any other code isn't.
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/apps/token") {
+        const form = new URLSearchParams(await request.text())
+        if (form.get("client_secret") !== "client-secret" || form.get("redirect_uri") !== site + "/__cryzo/callback")
+          return Response.json({ error: "invalid_client" }, { status: 401 })
+        return Response.json({ access_token: "token-" + form.get("code") })
+      }
+      if (url.pathname === "/apps/access") {
+        const friend = request.headers.get("authorization") === "Bearer token-friend"
+        return Response.json({ allowed: friend, email: friend ? "friend@example.com" : "stranger@example.com" })
+      }
+      return new Response("", { status: 404 })
+    },
+  })
+  const auth = `http://localhost:${server.port}`
+  afterAll(() => server.stop(true))
 
   // Loads the real gate in front of a stand-in app whose server and static files say who answered.
   async function gate(routing: AssetRouting, server = true) {
@@ -154,6 +175,8 @@ describe("private apps", () => {
     const module = (await import(path.join(folder, GATE_MODULE))).default as { fetch(request: Request, env: object, ctx: object): Promise<Response> }
     const env = {
       CRYZO_VIEW_KEY: key,
+      CRYZO_AUTH_URL: auth,
+      CRYZO_CLIENT_SECRET: "client-secret",
       ASSETS: { fetch: async (request: Request) => (new URL(request.url).pathname === "/missing" ? new Response("", { status: 404 }) : new Response("file")) },
     }
     return (url: string, init?: RequestInit) => module.fetch(new Request(url, init), env, {})
@@ -198,5 +221,73 @@ describe("private apps", () => {
     expect(await (await open(site + "/form", { ...visit, method: "POST" })).text()).toBe("server /form")
     const assetsOnly = await gate({ not_found_handling: "single-page-application" }, false)
     expect(await (await assetsOnly(site + "/missing", await signedIn(assetsOnly))).status).toBe(404)
+  })
+
+  test("invited people get in by signing in with Cryzo, and no one else does", async () => {
+    const open = await gate({ not_found_handling: "single-page-application" })
+    expect(await (await open(site + "/")).text()).toContain("/__cryzo/signin")
+    const started = await open(site + "/__cryzo/signin")
+    expect(started.status).toBe(302)
+    const target = new URL(started.headers.get("Location")!)
+    expect(target.origin + target.pathname).toBe(auth + "/apps/authorize")
+    expect(target.searchParams.get("client_id")).toBe("notes")
+    expect(target.searchParams.get("redirect_uri")).toBe(site + "/__cryzo/callback")
+    const state = target.searchParams.get("state")!
+    const cookie = { headers: { Cookie: started.headers.get("Set-Cookie")!.split(";")[0] } }
+    // A callback that didn't start here (another state) is refused.
+    expect((await open(`${site}/__cryzo/callback?code=friend&state=other`, cookie)).status).toBe(400)
+    expect((await open(`${site}/__cryzo/callback?code=stranger&state=${state}`, cookie)).status).toBe(403)
+    const admitted = await open(`${site}/__cryzo/callback?code=friend&state=${state}`, cookie)
+    expect(admitted.status).toBe(303)
+    const visit = { headers: { Cookie: admitted.headers.get("Set-Cookie")!.split(";")[0] } }
+    expect(await (await open(site + "/", visit)).text()).toBe("file")
+  })
+})
+
+describe("sharing and versions", () => {
+  test("the owner and invited addresses may open a private app; unpublishing forgets both", async () => {
+    const t = convexTest(schema, modules)
+    await t.mutation(internal.apps.store.claim, { user: "ana", slug: "notes", script: "app-notes" })
+    await t.mutation(internal.apps.store.invite, { slug: "notes", email: "ben@example.com" })
+    await t.mutation(internal.apps.store.invite, { slug: "notes", email: "ben@example.com" })
+    expect(await t.query(internal.apps.store.invites, { slug: "notes" })).toEqual(["ben@example.com"])
+    expect(await t.query(internal.apps.store.allowed, { slug: "notes", user: "ana", email: "ana@example.com" })).toBe(true)
+    expect(await t.query(internal.apps.store.allowed, { slug: "notes", user: "ben", email: "Ben@Example.com" })).toBe(true)
+    expect(await t.query(internal.apps.store.allowed, { slug: "notes", user: "cal", email: "cal@example.com" })).toBe(false)
+    await t.mutation(internal.apps.store.addVersion, { user: "ana", slug: "notes", versionId: "v1", visibility: "private" })
+    await t.mutation(internal.apps.store.remove, { user: "ana", slug: "notes" })
+    expect(await t.query(internal.apps.store.invites, { slug: "notes" })).toEqual([])
+    expect(await t.query(internal.apps.store.versions, { slug: "notes" })).toEqual([])
+  })
+
+  test("each publish is numbered and only the latest 20 are kept", async () => {
+    const t = convexTest(schema, modules)
+    for (let index = 1; index <= 22; index++)
+      await t.mutation(internal.apps.store.addVersion, { user: "ana", slug: "notes", versionId: `v${index}`, visibility: "public" })
+    const kept = await t.query(internal.apps.store.versions, { slug: "notes" })
+    expect(kept.length).toBe(20)
+    expect(kept[0]!.number).toBe(22)
+    expect(kept.at(-1)!.versionId).toBe("v3")
+  })
+})
+
+describe("buying domains", () => {
+  test("only plain second-level names can be bought", () => {
+    expect(domainProblem("mycoolapp.com")).toBeUndefined()
+    expect(domainProblem("www.mycoolapp.com")).toBeDefined()
+    expect(domainProblem("https://mycoolapp.com")).toBeDefined()
+    expect(domainProblem("-bad.com")).toBeDefined()
+  })
+
+  test("prices include Cryzo's margin to the cent, and unavailable names say why", () => {
+    const [open, taken] = priced(
+      [
+        { domain: "a.com", registrable: true, currency: "USD", registration: "10.46", renewal: "10.46" },
+        { domain: "b.com", registrable: false, reason: "domain_unavailable", currency: "USD" },
+      ],
+      1.5,
+    )
+    expect(open).toEqual({ domain: "a.com", available: true, price: "11.96", renewal: "11.96", currency: "USD", reason: null })
+    expect(taken).toMatchObject({ available: false, price: null, reason: "taken" })
   })
 })

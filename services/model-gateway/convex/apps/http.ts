@@ -4,7 +4,7 @@ import { ConvexError } from "convex/values"
 import { internal } from "../_generated/api"
 import { httpAction, type ActionCtx } from "../_generated/server"
 import { account } from "../gateway"
-import { authorize, decide, token, userinfo } from "./signin"
+import { access, authorize, decide, token, userinfo } from "./signin"
 import { readAssetRouting, readMigrations, readModules, readStorage, readVisibility } from "../lib/apps"
 
 const headers = { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
@@ -31,12 +31,37 @@ function route(handler: (ctx: ActionCtx, user: string, input: Record<string, unk
 
 const text = (value: unknown) => (typeof value === "string" ? value : "")
 
+/** The registrant's details for a domain purchase. Each is required except the organization. */
+function readContact(value: unknown) {
+  const input = (value && typeof value === "object" ? value : {}) as Record<string, unknown>
+  const field = (name: string, max = 200) => {
+    const entry = text(input[name]).trim()
+    if (!entry || entry.length > max) throw new Error("Fill in every contact detail for the domain's owner.")
+    return entry
+  }
+  const organization = text(input.organization).trim().slice(0, 200)
+  const countryCode = field("countryCode", 2)
+  if (!/^[A-Za-z]{2}$/.test(countryCode)) throw new Error("Use a two-letter country code, like US.")
+  return {
+    name: field("name"),
+    ...(organization && { organization }),
+    email: field("email", 254),
+    phone: field("phone", 30),
+    street: field("street"),
+    city: field("city"),
+    state: field("state"),
+    postalCode: field("postalCode", 20),
+    countryCode,
+  }
+}
+
 export function appRoutes(http: HttpRouter) {
   // Sign in with Cryzo, for visitors of published apps.
   http.route({ path: "/apps/authorize", method: "GET", handler: authorize })
   http.route({ path: "/apps/authorize", method: "POST", handler: decide })
   http.route({ path: "/apps/token", method: "POST", handler: token })
   http.route({ path: "/apps/userinfo", method: "GET", handler: userinfo })
+  http.route({ path: "/apps/access", method: "POST", handler: access })
   http.route({ path: "/apps", method: "GET", handler: route((ctx, user) => ctx.runQuery(internal.apps.store.list, { user })) })
   http.route({
     path: "/apps/publish/begin",
@@ -118,6 +143,72 @@ export function appRoutes(http: HttpRouter) {
     handler: route((ctx, user, input) =>
       ctx.runAction(internal.apps.cloudflare.removeDomain, { user, slug: text(input.slug), hostname: text(input.hostname) }),
     ),
+  })
+  http.route({
+    path: "/apps/versions",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runAction(internal.apps.cloudflare.versions, { user, slug: text(input.slug) })),
+  })
+  http.route({
+    path: "/apps/versions/restore",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.restoreVersion, { user, slug: text(input.slug), number: Number(input.number) }),
+    ),
+  })
+  http.route({
+    path: "/apps/analytics",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.analytics, { user, slug: text(input.slug), days: Number(input.days) || 7 }),
+    ),
+  })
+  http.route({
+    path: "/apps/invites",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runAction(internal.apps.cloudflare.invites, { user, slug: text(input.slug) })),
+  })
+  http.route({
+    path: "/apps/invites/add",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.invite, { user, slug: text(input.slug), email: text(input.email) }),
+    ),
+  })
+  http.route({
+    path: "/apps/invites/remove",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.cloudflare.uninvite, { user, slug: text(input.slug), email: text(input.email) }),
+    ),
+  })
+  http.route({
+    path: "/apps/domains/search",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runAction(internal.apps.registrar.search, { user, query: text(input.query) })),
+  })
+  http.route({
+    path: "/apps/domains/buy",
+    method: "POST",
+    handler: route((ctx, user, input) =>
+      ctx.runAction(internal.apps.registrar.buy, {
+        user,
+        slug: text(input.slug),
+        domain: text(input.domain),
+        price: text(input.price),
+        contact: readContact(input.contact),
+      }),
+    ),
+  })
+  http.route({
+    path: "/apps/domains/bought",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runAction(internal.apps.registrar.list, { user, slug: text(input.slug) })),
+  })
+  http.route({
+    path: "/apps/domains/bought/dismiss",
+    method: "POST",
+    handler: route((ctx, user, input) => ctx.runMutation(internal.apps.registrar.dismiss, { user, domain: text(input.domain) })),
   })
   http.route({
     path: "/apps/unpublish",

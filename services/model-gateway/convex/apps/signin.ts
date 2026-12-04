@@ -111,6 +111,19 @@ export const userinfo = httpAction(async (ctx, request) => {
   })
 })
 
+/**
+ * A private app's gate asks this, with the token from a visitor's Sign in with Cryzo, whether they
+ * may open the app: its owner, or someone it invited. The answer names the address they used.
+ */
+export const access = httpAction(async (ctx, request) => {
+  const authorization = request.headers.get("authorization") ?? ""
+  if (!authorization.startsWith("Bearer ")) return refuse("invalid_token", 401)
+  const grant = await ctx.runQuery(internal.apps.signin.lookup, { hash: await sha256(authorization.slice(7)) })
+  if (!grant) return refuse("invalid_token", 401)
+  const allowed = await ctx.runQuery(internal.apps.store.allowed, { slug: grant.slug, user: grant.user, email: grant.profile.email })
+  return reply({ allowed, email: grant.profile.email })
+})
+
 /** A published app as a sign-in client: the addresses it may return to and its secret's hash. */
 export const client = internalQuery({
   args: { slug: v.string() },
@@ -124,9 +137,17 @@ export const client = internalQuery({
       .query("appDomains")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .take(10)
+    const bought = await ctx.db
+      .query("boughtDomains")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .take(10)
     return {
       signinHash: app.signinHash,
-      origins: [new URL(app.url).origin, ...domains.filter((domain) => domain.active).map((domain) => `https://${domain.hostname}`)],
+      origins: [
+        new URL(app.url).origin,
+        ...domains.filter((domain) => domain.active).map((domain) => `https://${domain.hostname}`),
+        ...bought.filter((domain) => domain.status === "active").flatMap((domain) => [`https://${domain.domain}`, `https://www.${domain.domain}`]),
+      ],
     }
   },
 })
