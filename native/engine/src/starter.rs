@@ -2,9 +2,18 @@
 //! API, a D1 database and Better Auth sign-in, already set up so publishing gives the user a
 //! working app with accounts. The files are built into the engine, so a new app needs no download.
 use anyhow::{Context, Result};
-use axum::{Json, Router, http::StatusCode, routing::post};
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    routing::{get, post},
+};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
+use tokio::sync::watch;
 
 macro_rules! starter {
     ($($path:literal),* $(,)?) => {
@@ -35,19 +44,117 @@ const FILES: [(&str, &str); 19] = starter![
 ];
 
 pub fn router() -> Router {
-    Router::new().route("/api/cryzo/apps/new", post(new_app))
+    Router::new()
+        .route("/api/cryzo/apps/new", post(new_app))
+        .route("/api/cryzo/apps/local", get(local_apps))
 }
 
-/// Creates the app in the user's Cryzo Apps folder and returns where, for the app to open.
+/// Creates the app in the user's Cryzo Apps folder and returns where, for the app to open. Its
+/// packages start installing right away, so the agent's first preview doesn't wait on npm.
 async fn new_app(Json(input): Json<Value>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let name = input["name"].as_str().unwrap_or_default().trim();
     let created = apps_folder().and_then(|parent| create(&parent, name));
     match created {
-        Ok(directory) => Ok(Json(json!({"directory":directory}))),
+        Ok(directory) => {
+            install(&directory);
+            Ok(Json(json!({"directory":directory})))
+        }
         Err(error) => Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"_tag":"InvalidRequestError","message":format!("{error:#}")})),
         )),
+    }
+}
+
+/// The apps in the user's Cryzo Apps folder, newest first, for `@` and the Apps page.
+async fn local_apps() -> Json<Value> {
+    let apps = apps_folder()
+        .map(|folder| list(&folder))
+        .unwrap_or_default();
+    Json(json!({"apps":apps}))
+}
+
+fn list(folder: &Path) -> Vec<Value> {
+    let mut apps: Vec<(std::time::SystemTime, Value)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("package.json").is_file())
+        .map(|path| {
+            let modified = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let title = std::fs::read_to_string(path.join("index.html"))
+                .ok()
+                .and_then(|html| {
+                    let start = html.find("<title>")? + "<title>".len();
+                    let end = start + html[start..].find("</title>")?;
+                    Some(unescape(html[start..end].trim()))
+                })
+                .filter(|title| !title.is_empty());
+            let folder = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let app = json!({
+                "name": title.unwrap_or_else(|| folder.clone()),
+                "directory": path,
+                "slug": crate::publish::slug(&path),
+                "modified": modified.duration_since(std::time::UNIX_EPOCH).map(|time| time.as_millis() as u64).unwrap_or(0),
+            });
+            (modified, app)
+        })
+        .collect();
+    apps.sort_by_key(|app| std::cmp::Reverse(app.0));
+    apps.into_iter().map(|(_, app)| app).collect()
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Installs running for new apps, by folder. The flag turns true when one ends, either way.
+static INSTALLS: LazyLock<Mutex<HashMap<PathBuf, watch::Receiver<bool>>>> =
+    LazyLock::new(Default::default);
+
+fn install(directory: &Path) {
+    let Ok(mut command) = crate::tools::command("npm", &["install".into()], directory) else {
+        return;
+    };
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    let (done, waiting) = watch::channel(false);
+    INSTALLS
+        .lock()
+        .unwrap()
+        .insert(directory.to_path_buf(), waiting);
+    let directory = directory.to_path_buf();
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        let _ = done.send(true);
+        INSTALLS.lock().unwrap().remove(&directory);
+    });
+}
+
+/// Waits for the packages a new app is still installing, so its dev server finds them. A failed
+/// install shows up when the dev server starts, which the agent then fixes.
+pub async fn installed(directory: &Path) {
+    let waiting = INSTALLS.lock().unwrap().get(directory).cloned();
+    if let Some(mut waiting) = waiting {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            waiting.wait_for(|done| *done),
+        )
+        .await;
     }
 }
 
@@ -144,6 +251,17 @@ mod tests {
         let second = create(parent.path(), "habit tracker").unwrap();
         assert_eq!(second, parent.path().join("habit-tracker-2"));
         assert_eq!(slug("  !!  "), "my-app");
+    }
+
+    #[test]
+    fn the_apps_folder_lists_each_app_by_its_title() {
+        let parent = tempfile::tempdir().unwrap();
+        create(parent.path(), "Habit <Tracker>").unwrap();
+        std::fs::create_dir(parent.path().join("not-an-app")).unwrap();
+        let apps = list(parent.path());
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0]["name"], "Habit <Tracker>");
+        assert_eq!(apps[0]["slug"], "habit-tracker");
     }
 
     #[test]

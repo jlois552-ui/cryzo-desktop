@@ -4,7 +4,7 @@ A Cryzo app: a React site with a Cloudflare Worker behind it, a SQLite database 
 
 ## Commands
 
-- Install once with the `shell` tool: program `npm`, args `["install"]`.
+- Cryzo installs the packages when it creates the app, and `preview` waits for that to finish. Run `npm install` with the `shell` tool only when `node_modules` is missing or after adding a package.
 - Run the app with the `preview` tool: program `npm`, args `["run", "dev"]`. It starts the site, API and a local database, and shows the app in Cryzo's browser pane as soon as it answers. Never start it with `shell` (it would stop after 120 seconds), and don't open the local address in another browser. Use `preview_logs` to read errors.
 - `npm run check` type-checks the site and the Worker.
 - `npm run build` writes the publishable app to `dist/`. Run it when the app works, then call the `publish` tool. It checks the app and publishes it privately: only the user can open it, from the card it leaves in the chat. Making it public is the user's choice.
@@ -53,11 +53,13 @@ Only add file storage when the app needs uploads (photos, documents, audio, vide
 
 ## Publishing
 
-Publishing gives the app its own address on cryzo.dev, a database, a file bucket if `wrangler.jsonc` declares one, `APP_URL`, `BETTER_AUTH_SECRET`, Sign in with Cryzo (`CRYZO_AUTH_URL`, `CRYZO_CLIENT_ID`, `CRYZO_CLIENT_SECRET`) and email for sign-in (`EMAIL`, `EMAIL_FROM`). The user can add their own domain under **Publish → Manage → Domains**; the app then answers on both addresses, so build links from the current address, never a hard-coded one. Make sure `npm run build` succeeds first, then call the `publish` tool: it lists anything that blocks publishing, and otherwise publishes the app privately, so only the user can open it. The user makes it public, or publishes it themselves, with Cryzo's Publish button.
+Publishing gives the app its own address on cryzo.dev, a database, a file bucket if `wrangler.jsonc` declares one, `APP_URL`, `BETTER_AUTH_SECRET`, Sign in with Cryzo (`CRYZO_AUTH_URL`, `CRYZO_CLIENT_ID`, `CRYZO_CLIENT_SECRET`) and email for sign-in (`EMAIL`, `EMAIL_FROM`). The user can add their own domain, or buy one, on the app's page under **Apps → Domains**; the app then answers on both addresses, so build links from the current address, never a hard-coded one. Make sure `npm run build` succeeds first, then call the `publish` tool: it lists anything that blocks publishing, and otherwise publishes the app privately, so only the user can open it. The user makes it public, or publishes it themselves, with Cryzo's Publish button.
 
 ## Moving to the user's own setup
 
 When the user wants to run the app on their own accounts:
+
+- A domain bought through Cryzo is registered to the user. To move it to their own registrar, they ask Cryzo support for its transfer code (the Cloudflare Registrar API can't transfer domains out yet).
 
 1. **Their own Cloudflare account:** run `npx wrangler login`, then `npx wrangler d1 create <name>`, and put the printed id in `wrangler.jsonc`. If the app has uploads, run `npx wrangler r2 bucket create <name>` and put that name under `r2_buckets`. Then run `npx wrangler secret put BETTER_AUTH_SECRET` (the user types a new random value), set `APP_URL` under `vars` and run `npm run deploy`. Sign in with Cryzo only works on Cryzo's hosting, so its button disappears. For reset and confirmation emails, onboard a domain with `npx wrangler email sending enable <domain>`, add `"send_email": [{ "name": "EMAIL" }]` to `wrangler.jsonc` and an address on that domain as `EMAIL_FROM` under `vars`. To keep the data, import an export of the Cryzo database with `npx wrangler d1 execute <name> --remote --file=<export.sql>`.
 2. **Postgres (for example Neon or Supabase):** change `database()` in `db.ts` to Kysely's Postgres dialect, change `type: "sqlite"` to `"postgres"` in `auth.ts`, and convert the migrations to Postgres syntax.

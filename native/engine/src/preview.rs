@@ -84,6 +84,7 @@ pub async fn start(
     args: &[String],
 ) -> Result<String> {
     engine.previews.stop(root);
+    crate::starter::installed(root).await;
     let mut command = crate::tools::command(program, args, root)?;
     command
         .stdin(Stdio::null())

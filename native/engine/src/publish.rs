@@ -100,7 +100,42 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/cryzo/apps/domains", post(domains))
         .route("/api/cryzo/apps/domains/add", post(add_domain))
         .route("/api/cryzo/apps/domains/remove", post(remove_domain))
+        .route("/api/cryzo/apps/versions", pass("apps/versions"))
+        .route(
+            "/api/cryzo/apps/versions/restore",
+            pass("apps/versions/restore"),
+        )
+        .route("/api/cryzo/apps/analytics", pass("apps/analytics"))
+        .route("/api/cryzo/apps/invites", pass("apps/invites"))
+        .route("/api/cryzo/apps/invites/add", pass("apps/invites/add"))
+        .route(
+            "/api/cryzo/apps/invites/remove",
+            pass("apps/invites/remove"),
+        )
+        .route(
+            "/api/cryzo/apps/domains/search",
+            pass("apps/domains/search"),
+        )
+        .route("/api/cryzo/apps/domains/buy", pass("apps/domains/buy"))
+        .route(
+            "/api/cryzo/apps/domains/bought",
+            pass("apps/domains/bought"),
+        )
+        .route(
+            "/api/cryzo/apps/domains/bought/dismiss",
+            pass("apps/domains/bought/dismiss"),
+        )
         .with_state(engine)
+}
+
+/// A request the Apps page makes of the user's Cryzo cloud as it is: versions, analytics, sharing
+/// and buying domains. Contact details for a purchase pass through without being stored or logged.
+fn pass(path: &'static str) -> axum::routing::MethodRouter<Arc<Engine>> {
+    post(move |Json(input): Json<Value>| async move {
+        gateway(path, input)
+            .await
+            .map(|result| Json(json!({"result":result})))
+    })
 }
 
 /// The names of a published app's secrets. Values are never read back.
