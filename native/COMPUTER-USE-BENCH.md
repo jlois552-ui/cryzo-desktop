@@ -1,5 +1,87 @@
 # Desktop computer-use benchmarks
 
+## Cryzo vs Vercel agent-desktop vs Codex, 20 tasks (2026-12-04)
+
+Every lane used the same model, GPT-6.1 Sol, the same 20 tasks, and the same independent checks.
+Each check reads the real end state: file contents, what the local web server received, registry
+values, or the image's size. Ten tasks are adapted from WindowsAgentArena, OSWorld and WebArena;
+`source` in `tasks.ts` names the original. The other ten are Cryzo's own set.
+
+Rerun everything with one command (about two hours, and the PC is in use the whole time):
+
+```powershell
+bun run bench:computer-use --vercel C:	oolsgent-desktop.exe
+```
+
+| | Cryzo app | Codex + Cryzo tools | Codex + Vercel agent-desktop |
+|---|---|---|---|
+| Passed | **40/40 (100%)** | **20/20 (100%)** | 14/20 (70%) |
+| Median time, passed runs | **30.3 s** | 44.7 s | 101.2 s |
+| p95 time | **80.7 s** | 133 s | 206.4 s |
+| Tool calls per run | **5.0** | 7.1 | 25.4 |
+| Calls per human step | **0.81** | 1.11 | 4.18 |
+| Tokens per run | **57,713** | 305,725 | 988,166 |
+| Cost per run | **$0.027** | $0.092 | $0.223 |
+
+- **The backend comparison:** the Codex + Cryzo tools and Codex + Vercel agent-desktop lanes ran
+  the same agent (Codex CLI 0.169.1, read-only, the user's other MCP servers turned off, its own
+  computer use off). Only the desktop-control MCP server differed. With Cryzo's server, Codex
+  passed every task at less than half the median time, with a quarter of the tool calls, a third
+  of the tokens, and 41% of the cost.
+- **The Cryzo app lane** is the product as users run it: Cryzo's engine and agent with the same
+  model. Its prompt is much smaller than Codex's, which is most of the token difference against
+  the Codex lanes.
+- **Where Vercel's lane failed:** it never submitted the form (browser-form). It never saved the
+  download (browser-download). It never saved the copied code (cross-app). It left the file named
+  `report.txt` (explorer-rename) and deleted nothing (explorer-delete). The prices page it opened
+  was blank (browser-cheapest). It also ran one shell command, in paint-resize.
+- **Cost** is tokens × GPT-6.1 Sol's price: $2 per million input tokens, $0.10 cached, $10 output.
+  Reasoning tokens count as output, and cache reads count as input, the way the provider bills
+  them.
+
+| Task | Cryzo app | Codex + Cryzo tools | Codex + Vercel agent-desktop |
+|---|---|---|---|
+| calculator | 2/2, 30.1 s | 1/1, 35.7 s | 1/1, 127.3 s |
+| notepad-new | 2/2, 37.1 s | 1/1, 41.2 s | 1/1, 90.2 s |
+| notepad-edit | 2/2, 15 s | 1/1, 102 s | 1/1, 61.2 s |
+| explorer | 2/2, 39.1 s | 1/1, 44.7 s | 1/1, 190.8 s |
+| settings | 2/2, 30.3 s | 1/1, 24.6 s | 1/1, 64.5 s |
+| browser-table | 2/2, 7 s | 1/1, 129 s | 1/1, 31.7 s |
+| browser-form | 2/2, 24.1 s | 1/1, 22.9 s | **0/1** |
+| browser-download | 2/2, 10 s | 1/1, 81.1 s | **0/1** |
+| cross-app | 2/2, 38.1 s | 1/1, 43.5 s | **0/1** |
+| notepad-replace | 2/2, 23.1 s | 1/1, 82.6 s | 1/1, 174.1 s |
+| explorer-rename | 2/2, 24.8 s | 1/1, 24.1 s | **0/1** |
+| explorer-delete | 2/2, 19.9 s | 1/1, 49.3 s | **0/1** |
+| explorer-size | 2/2, 17 s | 1/1, 26.7 s | 1/1, 123.2 s |
+| settings-dark | 2/2, 39.6 s | 1/1, 50.1 s | 1/1, 101.2 s |
+| settings-ram | 2/2, 15.1 s | 1/1, 26.1 s | 1/1, 63.5 s |
+| calculator-convert | 2/2, 22.1 s | 1/1, 38.5 s | 1/1, 96.6 s |
+| paint-resize | 2/2, 42.2 s | 1/1, 80 s | 1/1, 135.5 s |
+| vscode-edit | 2/2, 60.2 s | 1/1, 136.1 s | 1/1, 110.9 s |
+| browser-cheapest | 2/2, 6 s | 1/1, 126.2 s | **0/1** |
+| notepad-to-form | 2/2, 31.1 s | 1/1, 133 s | 1/1, 206.4 s |
+
+### Codex's built-in computer use is not in the table
+
+Codex's own computer use (the `computer_use` feature, the one ChatGPT's Work mode runs) didn't
+connect when `codex exec` ran headless. In 18 of 20 tasks it reported that "the desktop tools timed
+out" and stopped. The 2 tasks that passed (calculator, calculator-convert) were answered from the
+model's own arithmetic, not through the app. That measures a headless setup problem, not computer
+use, so the lane is left out. Measuring ChatGPT's computer use fairly takes the desktop app, with
+Computer use set to "Any app" and each benchmark app pre-allowed. That's `external.ts`, below.
+
+### Caveats
+
+- One Windows 11 Home PC with 8 GB of RAM. Lanes ran one after another, never at the same time.
+- The Cryzo app lane ran each task twice and the Codex lanes once each, so pass^k compares 2 runs
+  with 1.
+- Three Codex + Cryzo tools tasks (vscode-edit, browser-cheapest, notepad-to-form) hit the
+  ChatGPT plan's usage limit before they started. They were rerun after the limit reset; Codex
+  never reached the task, so the first attempt says nothing about computer use.
+- The tasks are adapted, and the checks rewritten for this PC. These scores are not comparable
+  with OSWorld or WindowsAgentArena leaderboard numbers.
+
 ## Vercel Labs desktop-control face-off
 
 Use the [agent-desktop v1.3.1 release](https://github.com/vercel-labs/agent-desktop/releases/tag/v1.3.1). Check the Windows archive against the release's `checksums.txt` before extracting it. Run the following from the repository root after putting the MinGW compiler on PATH on Windows, or use the installed MSVC toolchain.

@@ -9,6 +9,7 @@
 //   bun native/desktop-control/eval/run.ts --model cryzo:deepseek-ai/deepseek-v4.1-flash --runs 5
 //   bun native/desktop-control/eval/run.ts --list-models
 //   options: --tasks calculator,form  --runs N  --timeout 300  --engine path\to\cryzo-engine.exe
+//   cost:    --price-in 1.25 --price-cached 0.125 --price-out 10  (the model's published $ per million tokens)
 
 import { Database } from "bun:sqlite"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
@@ -103,7 +104,12 @@ type Result = {
   calls: number
   errors: number
   other: number
-  tokens: { input: number; output: number }
+  tokens: { input: number; cached: number; output: number }
+  /** Dollars at the model's published prices, when they were given. */
+  cost: number | undefined
+  /** Model steps (one LLM call each) and the task's hand-done action count, for efficiency. */
+  steps: number
+  humanSteps: number | undefined
   answer: string
   session: string
   trace: { tool: string; status: string; input: string; error?: string }[]
@@ -128,7 +134,13 @@ async function attempt(task: (typeof tasks)[number], context: Context, run: numb
     .flatMap((message) => (message.content ?? []).filter((part) => part.type === "text").map((part) => part.text ?? ""))
     .join("\n")
     .trim()
-  const info = ((await api(`/api/session/${id}`)) as { data: { tokens?: { input?: number; output?: number } } }).data
+  const info = (
+    (await api(`/api/session/${id}`)) as { data: { tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number } } } }
+  ).data
+  // The engine keeps cache reads apart from input and reasoning apart from output; count them the
+  // way the provider bills them (and the way Codex reports), so lanes compare like for like.
+  const cached = info.tokens?.cache?.read ?? 0
+  const tokens = { input: (info.tokens?.input ?? 0) + cached, cached, output: (info.tokens?.output ?? 0) + (info.tokens?.reasoning ?? 0) }
   const failure = messages.map((message) => message.error).find(Boolean)
   const checked = finished ? await task.check(context, answer).catch((error: Error) => ({ ok: false, detail: `check failed: ${error.message}` })) : { ok: false, detail: `timed out after ${timeout / 1000}s` }
   const verdict = failure && !checked.ok ? { ok: false, detail: `model step failed: ${JSON.stringify(failure).slice(0, 300)}` } : checked
@@ -144,7 +156,10 @@ async function attempt(task: (typeof tasks)[number], context: Context, run: numb
     calls: tools.length,
     errors: tools.filter((part) => part.state?.status === "error").length,
     other: tools.filter((part) => !part.name?.startsWith("desktop_")).length,
-    tokens: { input: info.tokens?.input ?? 0, output: info.tokens?.output ?? 0 },
+    tokens,
+    cost: price(tokens),
+    steps: messages.filter((message) => message.type === "assistant").length,
+    humanSteps: task.humanSteps,
     answer: answer.slice(0, 2000),
     session: id,
     trace: tools.map((part) => ({
@@ -160,6 +175,15 @@ type Message = {
   type?: string
   error?: unknown
   content?: { type: string; text?: string; name?: string; state?: { status?: string; input?: unknown; error?: unknown } }[]
+}
+
+/** Dollars for one run: cached input at its own price when given, the rest at the input price. */
+function price(tokens: { input: number; cached: number; output: number }) {
+  const input = Number(args["price-in"])
+  const output = Number(args["price-out"])
+  if (!Number.isFinite(input) || !Number.isFinite(output)) return undefined
+  const cached = Number.isFinite(Number(args["price-cached"])) ? Number(args["price-cached"]) : input
+  return ((tokens.input - tokens.cached) * input + tokens.cached * cached + tokens.output * output) / 1_000_000
 }
 
 /** Polls until the run ends, rejecting every permission request: desktop tools never ask here. */
@@ -183,21 +207,42 @@ function summarize(results: Result[]) {
   const counted = results.filter((result) => !result.provider)
   const byTask = Map.groupBy(results, (result) => result.task)
   const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(values.length, 1)
+  const dollars = (value: number | undefined) => (value === undefined ? "n/a" : `$${value.toFixed(4)}`)
+  const total = (values: (number | undefined)[]) =>
+    values.some((value) => value === undefined) ? undefined : values.reduce<number>((sum, value) => sum + value!, 0)
   const rows = [...byTask].map(([task, runs]) => {
     const scored = runs.filter((run) => !run.provider)
     const passed = scored.filter((run) => run.ok)
     const outage = runs.length - scored.length
-    return `| ${task} | ${passed.length}/${scored.length}${outage ? ` (+${outage} provider errors)` : ""} | ${average(passed.map((run) => run.seconds)).toFixed(1)}s | ${average(passed.map((run) => run.calls)).toFixed(1)} | ${average(scored.map((run) => run.errors)).toFixed(1)} |`
+    const human = runs[0]?.humanSteps
+    const ratio = human && passed.length ? (average(passed.map((run) => run.calls)) / human).toFixed(2) : "n/a"
+    const spent = total(scored.map((run) => run.cost))
+    const every = scored.length > 0 && passed.length === scored.length ? "yes" : "no"
+    return `| ${task} | ${passed.length}/${scored.length}${outage ? ` (+${outage} provider errors)` : ""} | ${every} | ${median(passed.map((run) => run.seconds)).toFixed(1)}s | ${average(passed.map((run) => run.calls)).toFixed(1)} | ${ratio} | ${dollars(spent === undefined ? undefined : spent / Math.max(scored.length, 1))} |`
   })
   const passed = counted.filter((result) => result.ok)
   const outages = results.length - counted.length
+  const times = passed.map((result) => result.seconds)
+  const spent = total(counted.map((result) => result.cost))
+  const tokens = counted.reduce((all, result) => all + result.tokens.input + result.tokens.output, 0)
+  const runs = Math.max(counted.length, 1)
   return [
-    `**${model.providerID}:${model.id}**: ${passed.length}/${counted.length} passed (${Math.round((100 * passed.length) / Math.max(counted.length, 1))}%), average ${average(passed.map((result) => result.seconds)).toFixed(1)}s per passed task${outages ? `; ${outages} run(s) lost to model provider errors` : ""}`,
+    `**${model.providerID}:${model.id}**: ${passed.length}/${counted.length} passed (${Math.round((100 * passed.length) / runs)}%); passed tasks took ${median(times).toFixed(1)}s median, ${percentile(times, 0.95).toFixed(1)}s p95; ${Math.round(tokens / runs).toLocaleString()} tokens and ${dollars(spent === undefined ? undefined : spent / runs)} per run${outages ? `; ${outages} run(s) lost to model provider errors` : ""}`,
     "",
-    "| Task | Passed | Avg time (passed) | Avg calls (passed) | Avg tool errors |",
-    "|---|---|---|---|---|",
+    "| Task | Passed | Every run | Median time (passed) | Avg calls (passed) | Calls per human step | Avg cost |",
+    "|---|---|---|---|---|---|---|",
     ...rows,
   ].join("\n")
+}
+
+function median(values: number[]) {
+  return percentile(values, 0.5)
+}
+
+function percentile(values: number[], share: number) {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)]!
 }
 
 function pickModel(wanted: string | undefined) {
@@ -240,5 +285,15 @@ function parseArgs(list: string[]) {
     const next = list[index + 1]
     parsed[item.slice(2)] = next && !next.startsWith("--") ? next : "true"
   })
-  return parsed as { model?: string; tasks?: string; runs?: string; timeout?: string; engine?: string; "list-models"?: string }
+  return parsed as {
+    model?: string
+    tasks?: string
+    runs?: string
+    timeout?: string
+    engine?: string
+    "list-models"?: string
+    "price-in"?: string
+    "price-cached"?: string
+    "price-out"?: string
+  }
 }
