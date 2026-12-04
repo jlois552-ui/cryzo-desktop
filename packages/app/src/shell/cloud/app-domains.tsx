@@ -72,6 +72,7 @@ export function AppDomains(props: { slug: string; directory: string; call: Call 
   return (
     <div class="flex flex-col gap-3 rounded-lg border border-v2-border-border-base p-3">
       <p class="text-[12px] leading-4 text-v2-text-text-muted">{language.t("domains.description")}</p>
+      <p class="text-[12px] leading-4 text-v2-text-text-muted">{language.t("domains.apex")}</p>
       <Show when={domains.error}>
         <p class="text-[12px] text-v2-state-fg-danger" role="alert">
           {domains.error instanceof Error ? domains.error.message : language.t("cloud.error")}

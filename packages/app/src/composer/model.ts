@@ -35,6 +35,7 @@ import { createComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
+import { createCryzoMentions, requestText } from "./cryzo-mentions"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -236,7 +237,26 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     recentLimit: 50,
   })
 
+  const cryzo = createCryzoMentions({
+    url: () => serverSDK.url,
+    password: () => serverSDK.http.password,
+    directory: () => sdk().directory,
+    platform,
+    text: {
+      build: language.t("composer.app.build"),
+      app: language.t("composer.app.local"),
+      server: language.t("composer.app.server"),
+    },
+  })
+  createEffect(
+    on(
+      () => interaction[0].popover.type === "context",
+      (open) => open && cryzo.refresh(),
+    ),
+  )
+
   const context = createMemo<ComposerSuggestion[]>(() => [
+    ...cryzo.items(),
     ...references(),
     ...skills().map((skill) => ({
       id: `skill:${skill.id}`,
@@ -487,6 +507,22 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       if (adapter.kind === "active-session") adapter.setEditor(editor)
     },
     onSuggestionSelect(item) {
+      // "Build an app" takes what the user already wrote as the app's request, as @Sites does.
+      if (item.id === "app:new") {
+        const idea = requestText(
+          prompt
+            .current()
+            .map((part) => ("content" in part && part.type === "text" ? part.content : ""))
+            .join(""),
+        )
+
+        return () => {
+          void import("@/shell/cloud/new-app-dialog").then(({ DialogNewApp }) =>
+            dialog.show(() => createComponent(DialogNewApp, { directory: sdk().directory, idea })),
+          )
+        }
+      }
+
       if (item.kind !== "command") return
       const selected = slashCommands().find((entry) => entry.id === item.id)
 

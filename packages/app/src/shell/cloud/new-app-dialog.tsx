@@ -17,7 +17,7 @@ import { cloudRequest } from "./api"
  * project from its starter (site, API, database and sign-in) and opens a session there with the
  * request ready to send.
  */
-export function DialogNewApp(props: { directory: string }) {
+export function DialogNewApp(props: { directory: string; idea?: string }) {
   const sdk = useServerSDK()
   const server = useServer()
   const global = useGlobal()
@@ -25,7 +25,7 @@ export function DialogNewApp(props: { directory: string }) {
   const dialog = useDialog()
   const platform = usePlatform()
   const language = useLanguage()
-  const [state, setState] = createStore({ name: "", idea: "", busy: false, error: "" })
+  const [state, setState] = createStore({ name: "", idea: props.idea ?? "", busy: false, error: "" })
 
   const create = async () => {
     setState({ busy: true, error: "" })

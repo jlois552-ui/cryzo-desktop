@@ -17,6 +17,14 @@ type ComposerStateStore = [
 
 export type ComposerStateStoreInput = ComposerStateStore | Accessor<ComposerStateStore>
 
+// Plain text stands in for a mention where the item is only a name, such as an MCP server's.
+type Mention =
+  | ComposerFilePart
+  | ComposerAgentPart
+  | ComposerSkillPart
+  | ComposerSessionPart
+  | Extract<ComposerPrompt[number], { type: "text" }>
+
 export function createComposerEditorActions(input: ComposerStateStoreInput) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- this typed union explicitly accepts either a store tuple or an accessor
   const tuple = () => (typeof input === "function" ? input() : input)
@@ -76,10 +84,7 @@ export function createComposerEditorActions(input: ComposerStateStoreInput) {
       setStore()("context", "items", (items) => items.filter((item) => item.key !== key))
       clearRetry()
     },
-    addMention(
-      mention: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart,
-      range?: { start: number; end: number },
-    ) {
+    addMention(mention: Mention, range?: { start: number; end: number }) {
       const text = store()
         .prompt.map((part) => ("content" in part ? part.content : ""))
         .join("")
@@ -130,7 +135,7 @@ function insertMention(
   prompt: ComposerPrompt,
   start: number,
   end: number,
-  mention: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart,
+  mention: Mention,
 ): ComposerPrompt {
   if (start === 0 && end === 0) {
     return withOffsets([mention, { type: "text", content: " ", start: 0, end: 0 }, ...prompt])

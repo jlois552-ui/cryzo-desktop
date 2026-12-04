@@ -390,6 +390,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 case "settings":
                 case "connect":
                 case "components":
+                case "market":
+                case "apps":
                 case "home": {
                   const selection = layout.home.selection()
 
@@ -478,6 +480,31 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 </Show>
               </>
             )
+
+            // Every app the user has built, like ChatGPT's Sites page.
+            const appsButton = () => (
+              <button
+                type="button"
+                data-titlebar-tab-action
+                data-action="vertical-tabs-apps"
+                data-state={layout.route().type === "apps" ? "pressed" : undefined}
+                class={row}
+                onClick={() => navigate("/apps")}
+                aria-pressed={layout.route().type === "apps"}
+              >
+                <Icon name="outline-globe" class="shrink-0" />
+                <span class="min-w-0 truncate">{language.t("apps.title")}</span>
+              </button>
+            )
+
+            command.register("titlebar-apps", () => [
+              {
+                id: "apps.open",
+                title: language.t("command.apps.open"),
+                category: language.t("command.category.view"),
+                onSelect: () => navigate("/apps"),
+              },
+            ])
 
             command.register("titlebar-market", () =>
               settings.general.showMarketing()
@@ -826,6 +853,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 keybind={command.keybind("tab.new")}
                               />
                               <Show when={!homeInSidebarHeader()}>{homeButton()}</Show>
+                              {appsButton()}
                               <Show when={settings.general.showMarketing()}>{marketButton()}</Show>
                             </div>
                             <div class="mt-4 flex h-7 w-full shrink-0 items-center gap-1 ps-1.5">

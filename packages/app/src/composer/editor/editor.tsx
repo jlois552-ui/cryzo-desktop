@@ -1480,6 +1480,10 @@ function ComposerSuggestionIcon(props: { item: ComposerSuggestion }) {
 
   if (props.item.kind === "command") return null
 
+  if (props.item.kind === "app") return <Icon name="outline-globe" size="small" class="shrink-0" />
+
+  if (props.item.kind === "mcp") return <Icon name="mcp" size="small" class="shrink-0" />
+
   return (
     <FileIcon
       node={{ path: props.item.path ?? props.item.label, type: props.item.kind === "reference" ? "directory" : "file" }}

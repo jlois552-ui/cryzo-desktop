@@ -47,8 +47,10 @@ export type ComposerOption = {
 
 export type ComposerSuggestion = {
   id: string
-  kind: "agent" | "command" | "file" | "reference" | "resource" | "skill" | "session" | "history"
+  kind: "agent" | "app" | "command" | "file" | "mcp" | "reference" | "resource" | "skill" | "session" | "history"
   label: string
+  /** Plain text that replaces the typed `@…` instead of a mention, such as an MCP server's name. */
+  insert?: string
   title?: string
   trigger?: string
   description?: string

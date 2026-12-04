@@ -221,6 +221,10 @@ export function createComposerEditor(input: {
     filterKeys: ["label"],
     skipFilter: (item) => item.kind === "session" || (item.kind === "file" && !item.recent),
     groupBy: (item) => {
+      if (item.kind === "app") return "app"
+
+      if (item.kind === "mcp") return "mcp"
+
       if (item.kind === "session") return "session"
 
       if (item.kind === "reference") return "reference"
@@ -236,7 +240,7 @@ export function createComposerEditor(input: {
       return "file"
     },
     sortGroupsBy: (a, b) => {
-      const order = ["skill", "agent", "session", "reference", "resource", "recent", "file"]
+      const order = ["app", "skill", "agent", "mcp", "session", "reference", "resource", "recent", "file"]
 
       return order.indexOf(a.category) - order.indexOf(b.category)
     },
@@ -296,6 +300,8 @@ export function createComposerEditor(input: {
 
     if (command.type === "mention.add") {
       if (command.item.mention) draft.addMention(command.item.mention, command.range)
+      else if (command.item.insert)
+        draft.addMention({ type: "text", content: command.item.insert, start: 0, end: 0 }, command.range)
 
       return
     }
@@ -347,7 +353,8 @@ export function createComposerEditor(input: {
     if (event.type === "popover.select") {
       if (!action) result.commands.forEach(execute)
 
-      if (action && event.item.kind === "command" && state.popover.type !== "command-menu") {
+      // A command, or "Build an app" which takes the draft's text as its request, clears the draft.
+      if (action && (event.item.kind === "command" || event.item.kind === "app") && state.popover.type !== "command-menu") {
         draft.setPrompt(draft.state.prompt.filter(isAttachment), 0)
       }
     }

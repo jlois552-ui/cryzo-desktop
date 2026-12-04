@@ -1,6 +1,8 @@
 import { authTokenFromCredentials } from "@/runtime/server/api"
 import type { Platform } from "@/runtime/platform/platform"
 
+export type CloudPath = Parameters<typeof cloudRequest>[0]["path"]
+
 /** Calls the local engine's Cryzo Cloud and publishing endpoints for one project folder. */
 export async function cloudRequest(input: {
   url: string
@@ -25,13 +27,24 @@ export async function cloudRequest(input: {
     | "apps/domains"
     | "apps/domains/add"
     | "apps/domains/remove"
+    | "apps/local"
+    | "apps/versions"
+    | "apps/versions/restore"
+    | "apps/analytics"
+    | "apps/invites"
+    | "apps/invites/add"
+    | "apps/invites/remove"
+    | "apps/domains/search"
+    | "apps/domains/buy"
+    | "apps/domains/bought"
+    | "apps/domains/bought/dismiss"
   body?: unknown
   fallback: string
 }) {
   const response = await (input.platform.fetch ?? fetch)(
     `${input.url}/api/cryzo/${input.path}?location%5Bdirectory%5D=${encodeURIComponent(input.directory)}`,
     {
-      method: input.path === "cloud" || input.path === "apps" || input.path === "app" ? "GET" : "POST",
+      method: ["cloud", "apps", "app", "apps/local"].includes(input.path) ? "GET" : "POST",
       headers: {
         ...(input.password ? { Authorization: `Basic ${authTokenFromCredentials({ password: input.password })}` } : {}),
         ...(input.body ? { "Content-Type": "application/json" } : {}),

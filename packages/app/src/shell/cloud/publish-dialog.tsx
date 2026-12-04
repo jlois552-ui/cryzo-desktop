@@ -1,6 +1,8 @@
 import { createResource, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useNavigate } from "@solidjs/router"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogTitle } from "@opencode/ui/dialog"
 import { RadioGroup, RadioItem } from "@opencode/ui/radio"
 import { TextField } from "@opencode/ui/text-field"
@@ -24,6 +26,8 @@ export function DialogPublish(props: { directory: string }) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
+  const navigate = useNavigate()
+  const dialog = useDialog()
   const folder = props.directory.split(/[\\/]/).filter(Boolean).at(-1) ?? "app"
   const [state, setState] = createStore({
     slug:
@@ -303,6 +307,17 @@ export function DialogPublish(props: { directory: string }) {
             </For>
           </div>
         </Show>
+
+        <Button
+          variant="ghost-muted"
+          size="large"
+          onClick={() => {
+            dialog.close()
+            navigate("/apps")
+          }}
+        >
+          {language.t("publish.allApps")}
+        </Button>
       </div>
     </Dialog>
   )
