@@ -99,6 +99,13 @@ export function NetworkBadge(props: { channel: Channel; class?: string }) {
  * each network's CDN, which the desktop's content policy does not load. */
 export function ChannelAvatar(props: { account: Pick<Account, "channel" | "name">; size?: "small" | "large" }) {
   const large = () => props.size !== "small"
+  // YouTube's icon needs clear space, so a YouTube channel shows the icon alone instead of a badge over the initial.
+  if (props.account.channel === "youtube")
+    return (
+      <span class={`grid shrink-0 place-items-center ${large() ? "size-9" : "size-6"}`}>
+        <YouTubeIcon class={large() ? "h-6" : "h-4"} />
+      </span>
+    )
   return (
     <span class={`relative shrink-0 ${large() ? "size-9" : "size-6"}`}>
       <span
