@@ -113,8 +113,8 @@ export const settle = internalAction({
       await ctx.scheduler.runAfter(15_000, internal.apps.registrar.settle, { domain: args.domain, attempt: args.attempt + 1 })
       return
     }
-    const registration = (await cloudflare(`/registrar/registrations/${args.domain}`)) as { context?: { registration?: { expires_at?: string } } }
-    const expires = Date.parse(registration.context?.registration?.expires_at ?? "")
+    const registration = (await cloudflare(`/registrar/registrations/${args.domain}`)) as { expires_at?: string }
+    const expires = Date.parse(registration.expires_at ?? "")
     const zoneId = await zoneFor(args.domain)
     const app = await ctx.runQuery(internal.apps.store.get, { user: row.user, slug: row.slug })
     if (app?.url) await attachBought(args.domain, zoneId, app.script)
