@@ -22,7 +22,7 @@ import { InterfaceModeSetting } from "./interface-mode"
 import "@/settings/settings.css"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { DialogImportConversations } from "@/new-session/import-dialog"
+import { DialogImportConversations, importRequest } from "@/new-session/import-dialog"
 import { ServerProvider } from "@/runtime/server/current"
 import type { ServerConnection } from "@/runtime/server/registry"
 
@@ -241,6 +241,19 @@ export const SettingsGeneral: Component<{ server?: ServerConnection.Any }> = (pr
   const mobile = createMediaQuery("(max-width: 767px)")
   const desktop = createMemo(() => platform.platform === "desktop")
 
+  // The phone (remote control) runs this web app against the computer's engine, which can import;
+  // other web servers can't, so off the desktop the row shows only when the engine answers.
+  const [canImport] = createResource(
+    () => props.server,
+    (server) =>
+      desktop() ||
+      importRequest({ url: server.http.url, password: server.http.password, platform, fallback: "" }).then(
+        () => true,
+        () => false,
+      ),
+    { initialValue: false },
+  )
+
   const [pinchZoom, { mutate: setPinchZoom }] = createResource(
     () => desktop() && "getPinchZoomEnabled" in platform,
     () => Promise.resolve(platform.getPinchZoomEnabled?.() ?? false).catch(() => false),
@@ -291,7 +304,7 @@ export const SettingsGeneral: Component<{ server?: ServerConnection.Any }> = (pr
           </div>
         </SettingsRow>
 
-        <Show when={desktop() && props.server}>
+        <Show when={canImport() && props.server}>
           {(server) => (
           <SettingsRow title={language.t("import.title")} description={language.t("import.description")}>
             <Button
