@@ -12,7 +12,7 @@ A desktop coding agent for working in your own project folder. Start with a plan
 
 ## Architecture
 
-Cryzo Desktop combines a [Rust engine](https://github.com/jlois552-ui/cryzo-desktop/tree/dev/native/engine), a [Tauri desktop host](https://github.com/jlois552-ui/cryzo-desktop/tree/dev/packages/desktop-tauri/src-tauri), and a TypeScript interface adapted from OpenCode. GitHub's language bar counts every file in the repository, including the OpenCode packages Cryzo builds on, so it shows more TypeScript than the app's own code.
+Cryzo Desktop combines a [Rust engine](native/engine), a [Tauri desktop host](packages/desktop-tauri/src-tauri), and a TypeScript interface adapted from OpenCode. GitHub's language bar counts every file in the repository, including the OpenCode packages Cryzo builds on, so it shows more TypeScript than the app's own code.
 
 ## Platforms
 
