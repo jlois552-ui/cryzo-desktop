@@ -1,0 +1,38 @@
+packages/core/migration/**/snapshot.json linguist-generated
+packages/core/src/database/migration.gen.ts linguist-generated
+packages/core/src/models-dev/snapshot.txt linguist-generated
+packages/core/src/database/schema.gen.ts linguist-generated
+packages/desktop/src/main/storage/migration.gen.ts linguist-generated
+packages/protocol/openapi.json linguist-generated
+packages/client/src/promise/generated/** linguist-generated
+packages/client/src/effect/generated/** linguist-generated
+packages/client/src/effect/api/** linguist-generated
+packages/core/src/**/*.txt text eol=lf
+packages/httpapi-codegen/test/generated/*.ts text eol=lf
+
+# GitHub's language bar should describe Cryzo Desktop, so OpenCode packages that Cryzo doesn't ship are
+# marked vendored. They stay in the repository and build as before; only GitHub's statistics skip them.
+# Cryzo ships native/ (Rust engine), packages/desktop-tauri, packages/app and the packages they depend on,
+# and the services it runs (model-gateway, remote-relay, cloud). If Cryzo starts depending on a package
+# below, delete its line.
+packages/cli/** linguist-vendored
+packages/codemode/** linguist-vendored
+packages/console/** linguist-vendored
+packages/core/** linguist-vendored
+packages/desktop/** linguist-vendored
+packages/function/** linguist-vendored
+packages/latex/** linguist-vendored
+packages/merman/** linguist-vendored
+packages/plugins/figma/** linguist-vendored
+packages/posts/** linguist-vendored
+packages/sdk/** linguist-vendored
+packages/server/** linguist-vendored
+packages/simulation/** linguist-vendored
+packages/stats/** linguist-vendored
+packages/stories/** linguist-vendored
+packages/tui/** linguist-vendored
+packages/web/** linguist-vendored
+services/changelog/** linguist-vendored
+services/files/** linguist-vendored
+services/update/** linguist-vendored
+services/www/** linguist-vendored
