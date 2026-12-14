@@ -281,7 +281,7 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
     }
     let href = evaluate(&*pane, "location.href")
         .await
-        .context("the browser pane didn't open; ask the user to show this conversation in Cryzo")?;
+        .context("the browser pane isn't showing, because this conversation isn't open in Cryzo on the computer; use the user's own browser with the desktop tools instead if desktop control is on, otherwise ask them to open this conversation there")?;
     if !href.as_str().is_some_and(|href| href.starts_with("http")) {
         return Err(load_error(&*pane, url).await);
     }

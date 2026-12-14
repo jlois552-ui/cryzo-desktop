@@ -830,6 +830,8 @@ export const dict = {
   "mic.unavailable": "This window can't use a microphone.",
   "mic.timeout": "The microphone didn't respond. Check that no other app is using it, then try again.",
   "mic.denied": "Cryzo can't use the microphone. Allow it in Windows Settings → Privacy & security → Microphone.",
+  "mic.denied.macos": "Cryzo can't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.",
+  "mic.denied.browser": "This browser blocked the microphone. Allow it for this site in the browser's settings (on iPhone: Settings → Apps → Safari → Microphone), then tap the mic again.",
   "access.ask": "Ask first",
   "access.full": "Full access",
   "access.ask.tooltip": "Cryzo asks before it edits files, runs commands or uses the browser and computer. Click for Full access in this project.",

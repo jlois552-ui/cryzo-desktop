@@ -313,8 +313,9 @@ impl Animator {
             self.hide();
             return None;
         }
+        // The glow holds steady between its fades: a pulsing glow recomposites every monitor on each
+        // frame, which makes the whole screen, and the app Cryzo is using, feel less smooth.
         let fade_in = (now.duration_since(shown).as_secs_f32() / FADE.as_secs_f32()).min(1.0);
-        let breathing = 0.8 + 0.2 * (now.duration_since(shown).as_secs_f32() * 3.0).sin();
         if self.outline.is_some() && now.duration_since(self.last_point) > OUTLINE_IDLE {
             self.outline = None;
         }
@@ -327,7 +328,7 @@ impl Animator {
             self.ripple = None;
         }
         Some(Frame {
-            glow: fade_in * breathing * fade_out.unwrap_or(1.0),
+            glow: fade_in * fade_out.unwrap_or(1.0),
             label: self.label.clone(),
             stopped: self.stopped,
             pointer: self.pointing.then(|| self.position(now)),

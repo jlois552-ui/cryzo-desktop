@@ -1,6 +1,6 @@
 {
   "bundle": {
     "targets": ["nsis"],
-    "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }
+    "windows": { "webviewInstallMode": { "type": "embedBootstrapper" } }
   }
 }

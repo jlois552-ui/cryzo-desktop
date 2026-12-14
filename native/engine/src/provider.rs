@@ -390,6 +390,10 @@ fn gateway_refusal(message: &str) -> Option<String> {
     if message.starts_with("paid models need a Cryzo plan") {
         return Some("Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick DeepSeek or Qwen to keep going for free, or choose a plan in Settings → Plan & billing.".to_owned());
     }
+    // The engine trims each request to fit, so these mean a single message or tool result is too big.
+    if message == "invalid messages" || message == "invalid body size" {
+        return Some("This conversation is too long to send to this model in one request. Start a new conversation to keep going.".to_owned());
+    }
     if message.starts_with("free message step limit reached") {
         return Some("This message has used Cryzo Free's 80 steps. Send a new message to keep going; it counts as one of your free messages.".to_owned());
     }

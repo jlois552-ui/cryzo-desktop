@@ -6,7 +6,10 @@
 
 use std::{
     cell::RefCell,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -14,7 +17,7 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::{
-            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute},
             Gdi::{
                 AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
                 BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
@@ -33,12 +36,12 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
                 GetForegroundWindow, GetMessageW, GetSystemMetrics, HWND_TOPMOST, IDC_ARROW,
-                IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassW,
+                IDC_HAND, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassW,
                 SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
                 SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-                SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-                ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_APP,
-                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSW,
+                SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA,
+                UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WM_APP,
+                WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSW,
                 WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -52,7 +55,31 @@ use crate::motion::{
     TIP, glide_position, glide_time, paint_glow, paint_pointer,
 };
 
-const FRAME_MS: u32 = 16;
+/// Which showing of the overlay the frame pacer serves; showing it again or hiding it ends the
+/// pacer of the showing before.
+static PACER: AtomicU64 = AtomicU64::new(0);
+/// A frame message is waiting, so the pacer doesn't pile them up behind a slow frame.
+static FRAME_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a frame at each screen refresh while the overlay shows. A `SetTimer` of 16 ms fires
+/// only every 31 ms on Windows' 15.6 ms clock, which halved the cursor's frame rate; `DwmFlush`
+/// waits for the compositor's next frame instead, at whatever rate the monitor runs.
+fn pace(glow: HWND) {
+    let showing = PACER.fetch_add(1, Ordering::SeqCst) + 1;
+    let window = glow.0 as isize;
+    std::thread::spawn(move || {
+        while PACER.load(Ordering::SeqCst) == showing {
+            if unsafe { DwmFlush() }.is_err() {
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            if !FRAME_QUEUED.swap(true, Ordering::SeqCst) {
+                let _ = unsafe {
+                    PostMessageW(Some(HWND(window as *mut _)), WM_APP, WPARAM(0), LPARAM(0))
+                };
+            }
+        }
+    });
+}
 
 enum Signal {
     Step(String),
@@ -472,7 +499,8 @@ fn run(windows: Windows, signals: Receiver<Signal>) {
     let mut state = State::new(windows);
     let mut message = MSG::default();
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
-        if matches!(message.message, WM_APP | WM_TIMER) && message.hwnd == state.windows.glow {
+        if message.message == WM_APP && message.hwnd == state.windows.glow {
+            FRAME_QUEUED.store(false, Ordering::SeqCst);
             for signal in signals.try_iter() {
                 state.signal(signal);
             }
@@ -629,8 +657,8 @@ impl State {
         }
         unsafe {
             let _ = ShowWindow(self.windows.glow, SW_SHOWNOACTIVATE);
-            SetTimer(Some(self.windows.glow), 1, FRAME_MS, None);
         }
+        pace(self.windows.glow);
     }
 
     fn hide(&mut self) {
@@ -639,8 +667,8 @@ impl State {
         self.busy = false;
         self.thinking = false;
         self.outline = None;
+        PACER.fetch_add(1, Ordering::SeqCst);
         unsafe {
-            let _ = KillTimer(Some(self.windows.glow), 1);
             for hwnd in self.windows.all() {
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
@@ -677,8 +705,8 @@ impl State {
             return;
         }
         let fade_in = (now.duration_since(shown).as_secs_f32() / FADE.as_secs_f32()).min(1.0);
-        let breathing = 0.8 + 0.2 * (now.duration_since(shown).as_secs_f32() * 3.0).sin();
-        let alpha = fade_in * breathing * fade_out.unwrap_or(1.0);
+        // Steady between fades; see `Overlay::frame` in motion.rs.
+        let alpha = fade_in * fade_out.unwrap_or(1.0);
         // Every monitor is recomposited when the glow changes, so it changes only in visible steps.
         let alpha = (alpha * 255.0) as u8;
         if alpha.abs_diff(self.glow_alpha) >= 3

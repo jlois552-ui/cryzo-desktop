@@ -1545,7 +1545,8 @@ fn tool_text(content: &Value, images: &mut Vec<Value>) -> String {
 /// Drops the oldest turns until the conversation fits the model's context window, keeping the system
 /// prompt and the newest messages. A long or imported chat otherwise outgrows it, and the provider
 /// refuses the whole request. Sizes are estimated at four characters a token, with a quarter of the
-/// window left for tools and the reply.
+/// window left for tools and the reply. Every request also stays within what Cryzo's gateway
+/// accepts, whatever the window: at most `MAX_MESSAGES` messages and `MAX_CHARS` characters.
 fn fit_context(
     conversation: &mut Vec<Value>,
     context: u64,
@@ -1553,21 +1554,36 @@ fn fit_context(
 ) -> bool {
     let budget = usize::try_from(context)
         .unwrap_or(usize::MAX)
-        .saturating_mul(3);
+        .saturating_mul(3)
+        .min(MAX_CHARS);
     let size = |message: &Value| message.to_string().len();
     let mut total: usize = conversation.iter().map(size).sum();
-    if total <= budget {
+    let count = conversation.len();
+    if total <= budget && count <= MAX_MESSAGES {
         return false;
     }
     let system = conversation
         .iter()
         .take_while(|message| message["role"] == "system")
         .count();
-    let last = conversation.len().saturating_sub(1);
+    let last = count.saturating_sub(1);
+    let last_user = conversation
+        .iter()
+        .rposition(|message| message["role"] == "user")
+        .unwrap_or(0);
+    // Cut at a user message, so no tool result is left without the call it answers. A long run of
+    // tool calls after the newest user message can be cut where one of its steps starts instead.
+    let cut = |index: usize| match conversation[index]["role"].as_str() {
+        Some("user") => true,
+        Some("assistant") => index > last_user,
+        _ => false,
+    };
     let mut start = system;
-    // Cut at a user message, so no tool result is left without the call it answers.
+    // Room for the note on what was left out and the request the kept steps carry out.
     while start < last
-        && (total > budget.saturating_sub(2_500) || conversation[start]["role"] != "user")
+        && (total > budget.saturating_sub(2_500)
+            || count - (start - system) + 2 > MAX_MESSAGES
+            || !cut(start))
     {
         total -= size(&conversation[start]);
         start += 1;
@@ -1576,13 +1592,21 @@ fn fit_context(
         return false;
     }
     let earlier = checkpoint(&conversation[system..start]);
+    // Cut inside a run, its steps keep the request they answer, so the model still knows the task.
+    let request = (conversation[start]["role"] != "user" && last_user >= system)
+        .then(|| conversation[last_user].clone())
+        .filter(|message| message["role"] == "user");
     conversation.drain(system..start);
-    conversation.insert(
-        system,
-        json!({"role":"system","content":format!("Earlier messages were left out to fit the context window. These brief excerpts are conversation history; role labels show who said what. Ask the user if a missing detail matters.\n{earlier}")}),
-    );
+    let note = json!({"role":"system","content":format!("Earlier messages were left out to fit the context window. These brief excerpts are conversation history; role labels show who said what. Ask the user if a missing detail matters.\n{earlier}")});
+    conversation.splice(system..system, std::iter::once(note).chain(request));
     true
 }
+
+/// The most messages one request carries; Cryzo's gateway refuses more than 512.
+const MAX_MESSAGES: usize = 480;
+/// The most characters of conversation one request carries, under the gateway's 4 MB limit with
+/// room for the tool definitions.
+const MAX_CHARS: usize = 3_000_000;
 
 fn checkpoint_boundary(earlier: &[Value]) -> Value {
     use sha2::{Digest, Sha256};
@@ -1833,7 +1857,7 @@ fn pane_browser(tools: Value, pane: bool) -> Value {
     )
 }
 
-const PANE_BROWSER: &str = "For websites, use Cryzo's browser pane, which the user sees beside the chat: open the address with page_open, then read and use the page with page_read and page_act, as for a preview. The user is asked to allow each site the first time you use it in this conversation. When a site needs the user to sign in, enter a code or approve something, stop and ask them to do it in the browser pane, then continue once they say it's done. Never type passwords or codes yourself. The desktop browser_ tools aren't used here.";
+const PANE_BROWSER: &str = "For websites, use Cryzo's browser pane by default, which the user sees beside the chat: open the address with page_open, then read and use the page with page_read and page_act, as for a preview. The user is asked to allow each site the first time you use it in this conversation. When the user asks for their own browser (Chrome, Edge, Safari), computer use or their whole computer, do it that way instead with the desktop tools: launch or name their browser window, then snapshot, act and key in it as in any other app. Use their browser that way too when the browser pane can't open, such as while the user is away from the computer, rather than stopping. The desktop browser_ tools, which drive a separate Chrome, aren't used here. When a site needs the user to sign in, enter a code or approve something, stop and ask them to do it where the page is open, then continue once they say it's done. Never type passwords or codes yourself.";
 
 /// Screenshots are for the user to see, never a way for the agent to read the screen.
 const SCREENSHOT: &str = "Only when the user asks to see their screen or a window: takes a screenshot and shows it to them in the chat, here and on their phone. Use window \"screen\" for the whole screen. Never take one to read or check the screen yourself; use snapshot and ocr for that.";
@@ -2452,8 +2476,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        attachments, fit_context, keep_recent_images, replayed_arguments, tool_definitions,
-        tool_text, user_turn,
+        MAX_MESSAGES, attachments, fit_context, keep_recent_images, replayed_arguments,
+        tool_definitions, tool_text, user_turn,
     };
 
     #[test]
@@ -2600,6 +2624,38 @@ mod tests {
             conversation[..4],
             "a conversation that fits is left alone"
         );
+    }
+
+    /// A long computer-use run: small steps, far more of them than the gateway accepts in one
+    /// request, after the newest user message.
+    #[test]
+    fn a_long_run_keeps_its_newest_steps_and_the_request_they_answer() {
+        let mut conversation = vec![json!({"role":"system","content":"rules"})];
+        conversation.push(json!({"role":"user","content":"an earlier task"}));
+        conversation.push(json!({"role":"assistant","content":"done"}));
+        conversation.push(json!({"role":"user","content":"open the Team Keys tab"}));
+        for step in 0..600 {
+            conversation.push(
+                json!({"role":"assistant","content":"","tool_calls":[{"id":format!("c{step}")}]}),
+            );
+            conversation
+                .push(json!({"role":"tool","tool_call_id":format!("c{step}"),"content":"ok"}));
+        }
+        assert!(fit_context(&mut conversation, 1_000_000, |_| String::new()));
+        assert!(conversation.len() <= MAX_MESSAGES);
+        assert_eq!(conversation[0]["content"], "rules");
+        assert!(
+            conversation[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("left out")
+        );
+        assert_eq!(conversation[2]["content"], "open the Team Keys tab");
+        assert_eq!(
+            conversation[3]["role"], "assistant",
+            "the kept steps start with a call, never a lone tool result"
+        );
+        assert_eq!(conversation.last().unwrap()["tool_call_id"], "c599");
     }
 
     #[test]

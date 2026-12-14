@@ -138,9 +138,11 @@ jobs:
             name: windows-x64
           - os: macos-latest
             name: macos-arm64
-          # Intel Macs; it also runs on Apple silicon through Rosetta when the arm64 queue is long.
+          # One app for Apple silicon and Intel, built on an Intel machine: GitHub's Apple-silicon
+          # machines are often too busy to pick a job up.
           - os: macos-15-intel
-            name: macos-x64
+            name: macos-universal
+            target: universal-apple-darwin
           - os: ubuntu-22.04
             name: linux-x64
     runs-on: ${{ matrix.os }}
@@ -152,6 +154,8 @@ jobs:
         with:
           bun-version: 1.4.4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
@@ -162,6 +166,7 @@ jobs:
         shell: bash
         env:
           CRYZO_GATEWAY_URL: ${{ vars.CRYZO_GATEWAY_URL }}
+          TARGET: ${{ matrix.target }}
           # On macOS, with the Apple secrets set (native/MAC-SIGNING.md), Tauri signs the app with the
           # Developer ID certificate and notarizes it with the App Store Connect API key.
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
@@ -177,21 +182,23 @@ jobs:
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
           fi
           unset APPLE_API_PRIVATE_KEY
-          bunx tauri build
+          bunx tauri build ${TARGET:+--target "$TARGET"}
       - name: Check the Mac signature and notarization
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          app=$(find native/target/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          # Tauri notarizes the app and staples Apple's ticket to it, which is what Gatekeeper checks.
+          app=$(find native/target -type d -name '*.app' -path '*/bundle/macos/*' -prune | head -1)
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose "$app"
-          xcrun stapler validate native/target/release/bundle/dmg/*.dmg
+          xcrun stapler validate "$app"
+          for binary in "$app"/Contents/MacOS/*; do echo "$binary: $(lipo -archs "$binary")"; done
       - uses: actions/upload-artifact@v4
         with:
           name: cryzo-${{ matrix.name }}
           path: |
-            native/target/release/bundle/**/*.dmg
-            native/target/release/bundle/**/*.deb
-            native/target/release/bundle/**/*.AppImage
-            native/target/release/bundle/**/*.exe
+            native/target/**/bundle/**/*.dmg
+            native/target/**/bundle/**/*.deb
+            native/target/**/bundle/**/*.AppImage
+            native/target/**/bundle/nsis/*.exe
           if-no-files-found: error

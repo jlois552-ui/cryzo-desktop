@@ -112,20 +112,31 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     session.recorder = recorder
   }
 
-  const start = async () => {
-    if (!(await signedIn())) return void signIn()
-    const allowed = platform.requestMicrophone ? await platform.requestMicrophone().catch(() => false) : true
-    if (!allowed) return fail(language.t("mic.denied"))
-    if (!navigator.mediaDevices?.getUserMedia) return fail(language.t("mic.unavailable"))
-    // A permission prompt that never shows would leave the button doing nothing; give up instead.
-    const stream = await Promise.race([
+  // Where to allow the microphone, for the system this window runs on.
+  const denied = () =>
+    language.t(platform.platform === "web" ? "mic.denied.browser" : platform.os === "macos" ? "mic.denied.macos" : "mic.denied")
+
+  // A permission prompt that never shows would leave the button doing nothing; give up instead.
+  const microphone = () =>
+    Promise.race([
       navigator.mediaDevices.getUserMedia({ audio: true }),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error(language.t("mic.timeout"))), 10_000)),
-    ]).catch((error: unknown) => {
-      fail(error instanceof Error && error.name !== "NotAllowedError" ? error.message : language.t("mic.denied"))
-      return undefined
-    })
-    if (!stream) return
+    ]).catch((error: unknown) => (error instanceof Error ? error : new Error(denied())))
+
+  const start = async () => {
+    if (platform.platform === "web" && !navigator.mediaDevices?.getUserMedia) return fail(language.t("mic.unavailable"))
+    // Safari only lets the tap itself ask for the microphone, and on a phone the sign-in check below
+    // goes through the relay to the computer first, so a browser asks before anything is awaited.
+    const early = platform.platform === "web" ? microphone() : undefined
+    if (!(await signedIn())) {
+      void early?.then((stream) => stream instanceof Error || stream.getTracks().forEach((track) => track.stop()))
+      return void signIn()
+    }
+    const allowed = platform.requestMicrophone ? await platform.requestMicrophone().catch(() => false) : true
+    if (!allowed) return fail(denied())
+    if (!navigator.mediaDevices?.getUserMedia) return fail(language.t("mic.unavailable"))
+    const stream = await (early ?? microphone())
+    if (stream instanceof Error) return fail(stream.name === "NotAllowedError" ? denied() : stream.message)
     session.stream = stream
     session.cancelled = false
     piece(stream)
