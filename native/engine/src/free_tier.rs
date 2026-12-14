@@ -17,11 +17,11 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use tokio::sync::Mutex;
 
-/// OpenRouter IDs in picker order; the renderer defaults to the first, DeepSeek V4.1 Flash 1017.
+/// OpenRouter IDs in picker order; the renderer defaults to the first, DeepSeek V4.1 Flash 1214.
 /// The gateway (`services/model-gateway/convex/lib/models.ts`) keeps the same list and decides
 /// routing.
 pub const MODELS: &[&str] = &[
-    "deepseek/deepseek-v4.1-flash-1017",
+    "deepseek/deepseek-v4.1-flash-1214",
     "qwen/qwen4-35b-a3b",
     "recursive/flint-v1.1:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -33,8 +33,12 @@ pub const MODELS: &[&str] = &[
 pub const PAID_MODELS: &[&str] = &[
     "anthropic/claude-opus-5.5",
     "anthropic/claude-sonnet-5.5",
+    "openai/gpt-6.3-astra",
     "openai/gpt-6.2-sol",
     "google/gemini-4-hydrogen",
+    "moonshotai/kimi-k3.1-pro",
+    "google/gemini-4-carbon",
+    "google/gemini-4-neon",
 ];
 
 pub struct Attempt {

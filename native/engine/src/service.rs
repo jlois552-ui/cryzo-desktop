@@ -31,6 +31,10 @@ pub struct Engine {
     directory: std::path::PathBuf,
     pub(crate) running: Mutex<HashMap<String, CancellationToken>>,
     pub(crate) permissions: Mutex<HashMap<String, crate::native_sessions::PendingPermission>>,
+    /// Question cards waiting for the user's answers, by form ID.
+    pub(crate) forms: Mutex<HashMap<String, crate::native_sessions::PendingForm>>,
+    /// Sessions whose user chose "Start building" in plan mode, so the next run builds.
+    pub(crate) build_next: Mutex<std::collections::HashSet<String>>,
     pub(crate) desktop_events: tokio::sync::broadcast::Sender<Value>,
     pub ptys: crate::pty::PtyManager,
     pub(crate) login_attempts: crate::free_tier::Attempts,
@@ -81,6 +85,8 @@ impl Engine {
             chatgpt_token: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
+            forms: Mutex::new(HashMap::new()),
+            build_next: Mutex::new(std::collections::HashSet::new()),
             desktop: std::sync::OnceLock::new(),
             desktop_apps: Mutex::new(std::collections::HashSet::new()),
             previews: crate::preview::Previews::default(),

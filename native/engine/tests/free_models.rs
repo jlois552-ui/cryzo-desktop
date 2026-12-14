@@ -43,9 +43,11 @@ async fn free_models_are_listed_before_sign_in_and_prompting_them_asks_for_it() 
         .filter(|model| model["providerID"] == "cryzo")
         .filter_map(|model| model["id"].as_str())
         .collect();
-    // Every listed model is a Cryzo Free model, in order; one the built-in catalog doesn't know yet
-    // (Hy4 Flash) appears after the live catalog refresh.
-    let mut expected = cryzo_engine::free_tier::MODELS.iter();
+    // Every listed model is a Cryzo model, in order: the free ones, then the ones paid plans unlock.
+    // One the built-in catalog doesn't know yet appears after the live catalog refresh.
+    let mut expected = cryzo_engine::free_tier::MODELS
+        .iter()
+        .chain(cryzo_engine::free_tier::PAID_MODELS);
     assert!(free.iter().all(|id| expected.any(|model| model == id)));
     assert!(free.len() >= cryzo_engine::free_tier::MODELS.len() - 1);
     // The renderer hides models it reads as old and not the newest of their family.
@@ -55,7 +57,22 @@ async fn free_models_are_listed_before_sign_in_and_prompting_them_asks_for_it() 
         .iter()
         .filter(|model| model["providerID"] == "cryzo")
         .collect();
-    assert_eq!(free[0]["id"], "deepseek/deepseek-v4.1-flash-1017");
+    // They follow Cryzo's order, so the renderer defaults to the first one the catalog knows.
+    let order: Vec<_> = cryzo_engine::free_tier::MODELS
+        .iter()
+        .chain(cryzo_engine::free_tier::PAID_MODELS)
+        .copied()
+        .collect();
+    let positions: Vec<_> = free
+        .iter()
+        .filter_map(|model| {
+            order
+                .iter()
+                .position(|id| model["id"].as_str() == Some(*id))
+        })
+        .collect();
+    assert_eq!(positions.len(), free.len());
+    assert!(positions.is_sorted());
     assert!(free.iter().all(|model| model["family"] == model["id"]));
     let (_, providers) = call("GET", "/api/provider?location%5Bdirectory%5D=".into(), None).await;
     assert!(

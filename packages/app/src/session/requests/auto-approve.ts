@@ -3,6 +3,7 @@ import type { PermissionRequest } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
 import type { ServerSDK } from "@/runtime/server/client"
 import { projectSettingsKey, useSettings } from "@/settings/model"
+import { asksInFullAccess } from "./session-request-tree"
 
 const respondedLimit = 1000
 
@@ -143,7 +144,7 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
   ) {
     // covers() guards the retry timer path: the user may disable the setting
     // between a failed reply and its scheduled retry.
-    if (state.disposed || !covers(projectID) || state.responded.has(permission.id)) return
+    if (state.disposed || !covers(projectID) || state.responded.has(permission.id) || asksInFullAccess(permission)) return
     remember(permission.id)
     input.sdk.api.permission
       .reply({ sessionID: permission.sessionID, requestID: permission.id, decision: "once" })

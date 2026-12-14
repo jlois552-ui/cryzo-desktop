@@ -49,7 +49,7 @@ use windows::{
 
 use crate::motion::{
     ACCENT, FADE, GLIDE_MIN, IDLE, OUTLINE_IDLE, POINTER, RIPPLE, STOPPED_LABEL, THINKING_AFTER,
-    TIP, glide_position, glide_time, outline_pad, paint_glow, paint_outline, paint_pointer,
+    TIP, glide_position, glide_time, paint_glow, paint_pointer,
 };
 
 const FRAME_MS: u32 = 16;
@@ -142,7 +142,7 @@ impl Overlay {
 
     /// Shows the glow and the pill with this step, without moving the agent cursor.
     pub(crate) fn step(&self, step: impl Into<String>) {
-        self.send(Signal::Step(step.into()));
+        self.send(Signal::Step(crate::common::pill_text(&step.into())));
     }
 
     /// Shows the target before delivering coordinate-based input.
@@ -170,7 +170,7 @@ impl Overlay {
             ((x - target.0).powi(2) + (y - target.1).powi(2)).sqrt()
         }));
         self.send(Signal::Point {
-            step: step.into(),
+            step: crate::common::pill_text(&step.into()),
             rect: RECT {
                 left: rect.left,
                 top: rect.top,
@@ -592,7 +592,8 @@ impl State {
                 self.redraw = true;
                 self.last_point = now;
                 self.pointing = true;
-                self.draw_outline(rect);
+                // No box around the target: the gliding cursor and its click ripple show it.
+                let _ = rect;
                 unsafe {
                     let _ = ShowWindow(self.windows.pointer, SW_SHOWNOACTIVATE);
                 }
@@ -772,24 +773,6 @@ impl State {
             );
             let _ = InvalidateRect(Some(self.windows.pill), None, false);
         }
-    }
-
-    fn draw_outline(&mut self, rect: RECT) {
-        let pad = outline_pad(self.windows.scale);
-        let width = rect.right - rect.left + pad * 2;
-        let height = rect.bottom - rect.top + pad * 2;
-        let Some(image) = paint_outline(width, height, self.windows.scale) else {
-            self.outline = None;
-            let _ = unsafe { ShowWindow(self.windows.outline, SW_HIDE) };
-            return;
-        };
-        let Some(mut layer) = Layer::new(self.windows.outline, width, height) else {
-            return;
-        };
-        layer.pixels().copy_from_slice(&image);
-        layer.push(rect.left - pad, rect.top - pad, 255);
-        let _ = unsafe { ShowWindow(self.windows.outline, SW_SHOWNOACTIVATE) };
-        self.outline = Some(layer);
     }
 
     fn draw_pointer(&mut self, ripple: Option<f32>) {

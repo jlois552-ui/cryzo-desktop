@@ -180,8 +180,20 @@ fn nvidia_variants_modalities_and_unknown_cost_remain_truthful() {
     unknown.details.as_object_mut().unwrap().remove("cost");
     assert_eq!(model_info("nvidia", &unknown, true)["cost"], json!([]));
     let free = catalog.providers.iter().find(|p| p.id == "cryzo").unwrap();
-    assert_eq!(free.models[0].id, "deepseek/deepseek-v4.1-flash-1017");
-    assert!(free.models.len() >= 7);
+    // In Cryzo's order, whichever of its models the built-in catalog already knows.
+    let order: Vec<_> = cryzo_engine::free_tier::MODELS
+        .iter()
+        .chain(cryzo_engine::free_tier::PAID_MODELS)
+        .collect();
+    let positions: Vec<_> = free
+        .models
+        .iter()
+        .filter_map(|model| order.iter().position(|id| model.id == **id))
+        .collect();
+    assert_eq!(positions.len(), free.models.len());
+    assert!(positions.is_sorted());
+    // The free models at least; newer paid ones appear once the live catalog refreshes.
+    assert!(free.models.len() >= cryzo_engine::free_tier::MODELS.len() - 1);
     // The gateway serves only chat completions, though OpenRouter's entries also offer others.
     for model in &free.models {
         assert_eq!(

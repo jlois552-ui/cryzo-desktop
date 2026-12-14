@@ -17,6 +17,27 @@ function sessionTreeRequest<T>(
   return list(id)?.find(include)
 }
 
+/**
+ * The outside account a request would act in, such as "your Netlify account", when the engine
+ * flagged it. Full access still asks about these, since the agent would be acting as the user
+ * somewhere else.
+ */
+export function outsideAccount(request: PermissionRequest) {
+  const account = request.metadata?.outside
+
+  return typeof account === "string" ? account : undefined
+}
+
+/** Whether the request reads a file that usually holds keys or passwords, such as `.env`. */
+export function secretFile(request: PermissionRequest) {
+  return request.metadata?.secret === true
+}
+
+/** Requests Full access still asks about: changes in outside accounts and reading secret files. */
+export function asksInFullAccess(request: PermissionRequest) {
+  return !!outsideAccount(request) || secretFile(request)
+}
+
 export function sessionTreeIDs(session: SessionInfo[], sessionID?: string) {
   if (!sessionID) return []
 

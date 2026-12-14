@@ -76,10 +76,60 @@ jobs:
         working-directory: native
         run: cargo check --locked -p cryzo-desktop --target ${{ matrix.target }}
 
-  # Installers for testing on each OS, kept as workflow artifacts. Unsigned, so never published:
-  # see the signing gates in native/README.md.
+  # The Microsoft Store package (.msix), unsigned: the Store signs it after certification. The identity
+  # comes from the STORE_* variables (Partner Center, Product identity); without them it carries a test
+  # identity, which proves the package builds but can't be submitted. See native/WINDOWS-STORE.md.
+  store:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Install frontend
+        run: bun install --frozen-lockfile --filter '@cryzo/desktop' --filter '@opencode/app' --filter '@opencode/desktop' --ignore-scripts
+      - name: Build the app
+        working-directory: packages/desktop-tauri
+        env:
+          CRYZO_GATEWAY_URL: ${{ vars.CRYZO_GATEWAY_URL }}
+        run: bunx tauri build --no-bundle
+      - name: Package for the Store
+        shell: pwsh
+        env:
+          STORE_NAME: ${{ vars.STORE_IDENTITY_NAME || 'Cryzo.Desktop.Test' }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER || 'CN=Cryzo Test' }}
+          STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME || 'Cryzo' }}
+        run: |
+          # The Store wants four parts with the last one 0, so 0.2.0 becomes 0.2.0.0.
+          $version = (Get-Content packages/desktop-tauri/src-tauri/tauri.conf.json | ConvertFrom-Json).version + '.0'
+          $layout = 'msix-layout'
+          $icons = 'packages/desktop-tauri/src-tauri/icons'
+          New-Item -ItemType Directory -Force "$layout/Assets" | Out-Null
+          Copy-Item native/target/release/cryzo-desktop.exe "$layout/Cryzo.exe"
+          Copy-Item LICENSE, NOTICE $layout
+          Copy-Item "$icons/StoreLogo.png", "$icons/Square150x150Logo.png", "$icons/Square44x44Logo.png" "$layout/Assets"
+          $escape = { param($text) [Security.SecurityElement]::Escape($text) }
+          $manifest = Get-Content -Raw packages/desktop-tauri/msix/AppxManifest.xml
+          $manifest = $manifest.Replace('{{NAME}}', (& $escape $env:STORE_NAME)).Replace('{{PUBLISHER_NAME}}', (& $escape $env:STORE_PUBLISHER_NAME))
+          $manifest = $manifest.Replace('{{PUBLISHER}}', (& $escape $env:STORE_PUBLISHER)).Replace('{{VERSION}}', $version)
+          Set-Content -Encoding utf8 "$layout/AppxManifest.xml" $manifest
+          $makeappx = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter makeappx.exe |
+            Where-Object FullName -match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1
+          & $makeappx.FullName pack /d $layout /p "Cryzo_${version}_x64.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw 'MakeAppx could not build the package.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryzo-windows-store
+          path: Cryzo_*_x64.msix
+          if-no-files-found: error
+
+  # Installers for each OS, kept as workflow artifacts. They build on their own rather than waiting
+  # for the checks above, so a queue for one OS's runners never holds back the others' installers.
   bundle:
-    needs: desktop
     strategy:
       fail-fast: false
       matrix:
@@ -88,6 +138,9 @@ jobs:
             name: windows-x64
           - os: macos-latest
             name: macos-arm64
+          # Intel Macs; it also runs on Apple silicon through Rosetta when the arm64 queue is long.
+          - os: macos-15-intel
+            name: macos-x64
           - os: ubuntu-22.04
             name: linux-x64
     runs-on: ${{ matrix.os }}
@@ -106,9 +159,33 @@ jobs:
         run: bun install --frozen-lockfile --filter '@cryzo/desktop' --filter '@opencode/app' --filter '@opencode/desktop' --ignore-scripts
       - name: Build installers
         working-directory: packages/desktop-tauri
+        shell: bash
         env:
           CRYZO_GATEWAY_URL: ${{ vars.CRYZO_GATEWAY_URL }}
-        run: bunx tauri build
+          # On macOS, with the Apple secrets set (native/MAC-SIGNING.md), Tauri signs the app with the
+          # Developer ID certificate and notarizes it with the App Store Connect API key.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_API_KEY" ]; then
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+          else
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
+          fi
+          unset APPLE_API_PRIVATE_KEY
+          bunx tauri build
+      - name: Check the Mac signature and notarization
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(find native/target/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose "$app"
+          xcrun stapler validate native/target/release/bundle/dmg/*.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: cryzo-${{ matrix.name }}

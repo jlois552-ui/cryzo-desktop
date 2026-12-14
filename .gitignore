@@ -4,6 +4,12 @@ node_modules
 .sst
 .env
 .env.local
+# Every env file holds secrets except the examples, which document the names.
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 .idea
 .vscode
 .codex

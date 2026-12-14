@@ -20,11 +20,17 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 const KEPT_LINES: usize = 400;
 const READY_WITHIN: Duration = Duration::from_secs(90);
 
+/// Dev servers kept running at once. Each holds hundreds of megabytes, and previews otherwise
+/// last until Cryzo quits, so starting another stops the one started longest ago. The agent
+/// starts it again when that project needs it.
+const MAX_RUNNING: usize = 2;
+
 /// The running previews, by project folder.
 #[derive(Default)]
 pub struct Previews(Mutex<HashMap<PathBuf, Running>>);
 
 struct Running {
+    started: std::time::Instant,
     child: tokio::process::Child,
     log: Arc<Mutex<Log>>,
     #[cfg(windows)]
@@ -73,6 +79,21 @@ impl Previews {
     fn stop(&self, root: &Path) -> bool {
         self.0.lock().unwrap().remove(root).is_some()
     }
+
+    fn add(&self, root: PathBuf, running: Running) {
+        let mut previews = self.0.lock().unwrap();
+        while previews.len() >= MAX_RUNNING {
+            let Some(oldest) = previews
+                .iter()
+                .min_by_key(|(_, running)| running.started)
+                .map(|(root, _)| root.clone())
+            else {
+                break;
+            };
+            previews.remove(&oldest);
+        }
+        previews.insert(root, running);
+    }
 }
 
 /// Starts (or restarts) the project's dev server and waits until it answers.
@@ -105,9 +126,10 @@ pub async fn start(
     if let Some(stderr) = child.stderr.take() {
         tokio::spawn(read(stderr, log.clone()));
     }
-    engine.previews.0.lock().unwrap().insert(
+    engine.previews.add(
         root.to_path_buf(),
         Running {
+            started: std::time::Instant::now(),
             child,
             log: log.clone(),
             #[cfg(windows)]
@@ -806,6 +828,39 @@ mod tests {
         ] {
             assert!(site(url).is_err(), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn starting_a_third_preview_stops_the_oldest() {
+        let previews = Previews::default();
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["first", "second", "third"] {
+            let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+                ("ping", vec!["-n".into(), "30".into(), "127.0.0.1".into()])
+            } else {
+                ("sleep", vec!["30".into()])
+            };
+            let child = crate::tools::command(program, &args, folder.path())
+                .unwrap()
+                .stdout(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            previews.add(
+                PathBuf::from(name),
+                Running {
+                    started: std::time::Instant::now(),
+                    child,
+                    log: Arc::default(),
+                    #[cfg(windows)]
+                    _job: None,
+                },
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut running: Vec<_> = previews.0.lock().unwrap().keys().cloned().collect();
+        running.sort();
+        assert_eq!(running, [PathBuf::from("second"), PathBuf::from("third")]);
     }
 
     #[tokio::test]

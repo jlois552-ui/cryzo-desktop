@@ -1,6 +1,5 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
-import { Checkbox } from "@opencode/ui/checkbox"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createResource, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -19,8 +18,10 @@ type Billing = {
   referralCode: string
   referredBy?: string
   payments: boolean
-  sponsorCreditOptIn?: boolean
   plans: { id: string; name: string; monthly: number; credits: number }[]
+  // Older gateways leave these out.
+  freeMessages?: { monthly: number; daily: number; usedThisMonth: number; usedToday: number }
+  messagesLeft?: Record<string, number>
 }
 
 /**
@@ -91,18 +92,6 @@ export function CryzoPlan() {
     setState("busy", false)
   }
 
-  const useCredits = async (enabled: boolean) => {
-    setState("busy", true)
-    try {
-      await request("/sponsor-credits", { enabled })
-      await refetch()
-    } catch (error) {
-      fail(error)
-    } finally {
-      setState("busy", false)
-    }
-  }
-
   const signIn = async () => {
     const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
     const controller = useProviderConnectController()
@@ -147,6 +136,29 @@ export function CryzoPlan() {
                     <span class="settings-provider-name">{current()?.name ?? value().plan}</span>
                     <Badge>{language.t("billing.credits", { credits: String(value().credits) })}</Badge>
                   </div>
+                  <Show when={value().plan === "free" ? value().freeMessages : undefined}>
+                    {(free) => (
+                      <p class="settings-provider-description" data-slot="cryzo-plan-free-messages">
+                        {language.t("billing.free", {
+                          left: String(Math.max(0, free().monthly - free().usedThisMonth)),
+                          monthly: String(free().monthly),
+                          today: String(Math.max(0, Math.min(free().daily - free().usedToday, free().monthly - free().usedThisMonth))),
+                          daily: String(free().daily),
+                        })}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={value().credits > 0 ? value().messagesLeft : undefined}>
+                    {(left) => (
+                      <p class="settings-provider-description" data-slot="cryzo-plan-estimate">
+                        {language.t("billing.estimate", {
+                          deepseek: String(left()["deepseek/deepseek-v4.1-flash-1214"] ?? 0),
+                          sonnet: String(left()["anthropic/claude-sonnet-5.5"] ?? 0),
+                          opus: String(left()["anthropic/claude-opus-5.5"] ?? 0),
+                        })}
+                      </p>
+                    )}
+                  </Show>
                   <Show when={value().periodEnd}>
                     {(end) => (
                       <p class="settings-provider-description">
@@ -176,19 +188,6 @@ export function CryzoPlan() {
                   </Show>
                 </div>
               </div>
-
-              <Show when={value().plan !== "free" && typeof value().sponsorCreditOptIn === "boolean"}>
-                <div class="settings-provider-row">
-                  <Checkbox
-                    checked={value().sponsorCreditOptIn === true}
-                    disabled={state.busy}
-                    onChange={(enabled) => void useCredits(enabled)}
-                    description={language.t("billing.sponsorCredits.body")}
-                  >
-                    {language.t("billing.sponsorCredits")}
-                  </Checkbox>
-                </div>
-              </Show>
 
               <For each={paid()}>
                 {(plan) => (

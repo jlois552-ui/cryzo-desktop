@@ -180,22 +180,7 @@ pub async fn completion_events(
             .and_then(|v| v.parse::<u64>().ok());
         if gateway {
             let data = response.json::<Value>().await.unwrap_or(Value::Null);
-            if let Some(message) = data["error"].as_str().filter(|message| {
-                [
-                    "daily limit reached; resets at 00:00 UTC",
-                    "one generation at a time",
-                    "free service busy; retry shortly",
-                    "duplicate step",
-                    "Sign in to Cryzo Free",
-                    "This free model is temporarily unavailable",
-                    "Free inference is not configured",
-                    "NVIDIA is busy; retry shortly",
-                    "Could not connect to NVIDIA",
-                    "NVIDIA inference failed",
-                    "Cryzo Free is temporarily unavailable",
-                ]
-                .contains(message)
-            }) {
+            if let Some(message) = data["error"].as_str().and_then(gateway_refusal) {
                 bail!("{message}")
             }
         }
@@ -383,5 +368,68 @@ impl Sse {
             }
         }
         Ok(result)
+    }
+}
+
+/// The Cryzo gateway's refusals that are safe to show, with the ones that need a next step
+/// reworded. Anything else stays a bare HTTP status.
+fn gateway_refusal(message: &str) -> Option<String> {
+    // The gateway sends this as a 429 with a short Retry-After, but waiting won't help until the
+    // month turns over, so say what will.
+    const ELSEWHERE: &str = "To keep going now, pick another model, such as your ChatGPT or Claude plan or an API key, or get a Cryzo plan in Settings → Providers.";
+    if message.starts_with("monthly free limit reached") {
+        return Some(format!(
+            "You've used this month's 25 Cryzo Free messages. They reset on the 1st (UTC). {ELSEWHERE}"
+        ));
+    }
+    if message.starts_with("daily limit reached") {
+        return Some(format!(
+            "You've used today's 5 Cryzo Free messages. More arrive at 00:00 UTC. {ELSEWHERE}"
+        ));
+    }
+    if message.starts_with("paid models need a Cryzo plan") {
+        return Some("Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick DeepSeek or Qwen to keep going for free, or choose a plan in Settings → Plan & billing.".to_owned());
+    }
+    if message.starts_with("free message step limit reached") {
+        return Some("This message has used Cryzo Free's 80 steps. Send a new message to keep going; it counts as one of your free messages.".to_owned());
+    }
+    [
+        "one generation at a time",
+        "free service busy; retry shortly",
+        "duplicate step",
+        "Sign in to Cryzo Free",
+        "This free model is temporarily unavailable",
+        "Free inference is not configured",
+        "NVIDIA is busy; retry shortly",
+        "Could not connect to NVIDIA",
+        "NVIDIA inference failed",
+        "Cryzo Free is temporarily unavailable",
+        "This model is paused until next month. Pick another model to keep going.",
+        "This model isn't available on Cryzo yet. Pick another model.",
+    ]
+    .contains(&message)
+    .then(|| message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_monthly_free_limit_says_what_to_do_instead_of_http_429() {
+        let message =
+            gateway_refusal("monthly free limit reached; resets on the 1st (UTC)").unwrap();
+        assert!(message.contains("reset on the 1st") && message.contains("pick another model"));
+        let daily = gateway_refusal("daily limit reached; resets at 00:00 UTC").unwrap();
+        assert!(daily.contains("today's 5 Cryzo Free messages"));
+        let steps =
+            gateway_refusal("free message step limit reached; send a new message to continue")
+                .unwrap();
+        assert!(steps.contains("Send a new message"));
+        assert_eq!(
+            gateway_refusal("one generation at a time").as_deref(),
+            Some("one generation at a time")
+        );
+        assert_eq!(gateway_refusal("some provider body with a key"), None);
     }
 }

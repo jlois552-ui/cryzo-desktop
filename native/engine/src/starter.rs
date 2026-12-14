@@ -120,7 +120,7 @@ fn unescape(text: &str) -> String {
 static INSTALLS: LazyLock<Mutex<HashMap<PathBuf, watch::Receiver<bool>>>> =
     LazyLock::new(Default::default);
 
-fn install(directory: &Path) {
+pub(crate) fn install(directory: &Path) {
     let Ok(mut command) = crate::tools::command("npm", &["install".into()], directory) else {
         return;
     };
@@ -133,11 +133,8 @@ fn install(directory: &Path) {
         return;
     };
     let (done, waiting) = watch::channel(false);
-    INSTALLS
-        .lock()
-        .unwrap()
-        .insert(directory.to_path_buf(), waiting);
-    let directory = directory.to_path_buf();
+    let directory = key(directory);
+    INSTALLS.lock().unwrap().insert(directory.clone(), waiting);
     tokio::spawn(async move {
         let _ = child.wait().await;
         let _ = done.send(true);
@@ -145,10 +142,18 @@ fn install(directory: &Path) {
     });
 }
 
+/// The same folder arrives as a plain path from the new-app dialog and canonical (`\\?\C:\...` on
+/// Windows) from a session's workspace, so installs are tracked by the canonical one.
+fn key(directory: &Path) -> PathBuf {
+    directory
+        .canonicalize()
+        .unwrap_or_else(|_| directory.to_path_buf())
+}
+
 /// Waits for the packages a new app is still installing, so its dev server finds them. A failed
 /// install shows up when the dev server starts, which the agent then fixes.
 pub async fn installed(directory: &Path) {
-    let waiting = INSTALLS.lock().unwrap().get(directory).cloned();
+    let waiting = INSTALLS.lock().unwrap().get(&key(directory)).cloned();
     if let Some(mut waiting) = waiting {
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(300),
@@ -183,6 +188,33 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf> {
         })
         .find(|candidate| !candidate.exists())
         .context("too many apps with this name")?;
+    write(&directory, name)?;
+    Ok(directory)
+}
+
+/// Writes the starter into the folder an agent is already working in, for an app asked for in a
+/// plain chat. Only an empty folder takes it (hidden files such as `.git` aside), so it never
+/// overwrites a project.
+pub fn start_here(directory: &Path, name: &str) -> Result<()> {
+    let taken = std::fs::read_dir(directory)?
+        .flatten()
+        .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
+    anyhow::ensure!(
+        !taken,
+        "This folder already has files, so the app starter can't go here. Build on what is here, or tell the user to start a new app with @App."
+    );
+    write(
+        directory,
+        if name.trim().is_empty() {
+            "My app"
+        } else {
+            name.trim()
+        },
+    )
+}
+
+fn write(directory: &Path, name: &str) -> Result<()> {
+    let slug = slug(name);
     for (path, text) in FILES {
         let target = directory.join(path);
         std::fs::create_dir_all(target.parent().context("file without a folder")?)?;
@@ -204,7 +236,7 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf> {
         };
         std::fs::write(target, text)?;
     }
-    Ok(directory)
+    Ok(())
 }
 
 fn slug(name: &str) -> String {
@@ -251,6 +283,20 @@ mod tests {
         let second = create(parent.path(), "habit tracker").unwrap();
         assert_eq!(second, parent.path().join("habit-tracker-2"));
         assert_eq!(slug("  !!  "), "my-app");
+    }
+
+    #[test]
+    fn the_starter_goes_only_into_an_empty_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        start_here(folder.path(), "Streaks").unwrap();
+        assert!(
+            std::fs::read_to_string(folder.path().join("package.json"))
+                .unwrap()
+                .contains(r#""name": "streaks""#)
+        );
+        let error = start_here(folder.path(), "Again").unwrap_err();
+        assert!(error.to_string().contains("already has files"));
     }
 
     #[test]

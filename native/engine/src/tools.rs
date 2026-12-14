@@ -74,15 +74,76 @@ pub enum Operation {
     AppDomains {
         app: Option<String>,
     },
+    /// Writes the Cryzo app starter into an empty project folder, so an app asked for in a plain
+    /// chat is built and published the same way as one started with @App.
+    AppStarter {
+        name: String,
+    },
+    /// Asks the user one to four multiple-choice questions in a card and waits for the answers.
+    /// It runs in the session runner and works in plan mode, which asks before it plans.
+    Question {
+        questions: Vec<QuestionPrompt>,
+    },
+}
+
+/// One question for the `question` tool. The card always lets the user type their own answer.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QuestionPrompt {
+    pub question: String,
+    pub header: Option<String>,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: Option<String>,
 }
 
 impl Operation {
     pub fn needs_approval(&self) -> bool {
         matches!(
             self,
-            Self::Write { .. } | Self::Shell { .. } | Self::Preview { .. } | Self::Mcp { .. }
-        ) || matches!(self, Self::Desktop { command, .. } if cryzo_desktop_control::acts(command))
+            Self::Write { .. }
+                | Self::Shell { .. }
+                | Self::Preview { .. }
+                | Self::Mcp { .. }
+                | Self::AppStarter { .. }
+        ) || self.reads_secret()
+            || matches!(self, Self::Desktop { command, .. } if cryzo_desktop_control::acts(command))
             || matches!(self, Self::Addon { name, arguments } if crate::addons::needs_approval(name, arguments))
+    }
+
+    /// The outside account a command creates, deploys, changes or deletes things in, such as the
+    /// user's Netlify or Cloudflare account. Full access answers other approvals by itself, but
+    /// these always wait for the user, since the agent would be acting as them somewhere else.
+    pub fn outside_account(&self) -> Option<&'static str> {
+        let (Self::Shell { program, args } | Self::Preview { program, args }) = self else {
+            return None;
+        };
+        // Commands often arrive wrapped (`cmd /c "npx netlify deploy"`), so every word counts,
+        // and `&&`, `;` and `|` start a new command.
+        let line = std::iter::once(program)
+            .chain(args)
+            .map(|part| part.to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        line.split(['&', ';', '|', '\n']).find_map(|command| {
+            let words = command
+                .split(|c: char| c.is_whitespace() || "\"'`()".contains(c))
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>();
+            (0..words.len()).find_map(|at| account_change(&words[at..]))
+        })
+    }
+
+    /// Reading a file that usually holds keys or passwords, such as `.env`, would send them to the
+    /// model's provider, so it waits for the user, even in Full access. Commands like `cat .env`
+    /// are not caught here: approvals are a guardrail, not a sandbox.
+    pub fn reads_secret(&self) -> bool {
+        matches!(self, Self::Read { path } if secret_file(path))
     }
 
     pub fn is_desktop(&self) -> bool {
@@ -101,6 +162,249 @@ impl Operation {
                 | Self::PageErrors {}
                 | Self::PageScreenshot {}
         )
+    }
+}
+
+/// Whether a file's name says it holds secrets: env files (but not their examples), Wrangler's
+/// `.dev.vars`, registry and Git credentials, and private keys.
+fn secret_file(path: &str) -> bool {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_lowercase();
+    let example = ["example", "sample", "template", "dist"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    ((name == ".env" || name.starts_with(".env.") || name.starts_with(".dev.vars")) && !example)
+        || [
+            ".npmrc",
+            ".netrc",
+            ".pypirc",
+            ".git-credentials",
+            "id_rsa",
+            "id_ecdsa",
+            "id_ed25519",
+        ]
+        .contains(&name.as_str())
+        || [".pem", ".key", ".p12", ".pfx"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// The account a command changes when `words` starts with a hosting or publishing tool, by the
+/// tool's name and what it is asked to do. Unknown subcommands of tools that deploy by default
+/// count as changes, so a new one asks rather than slipping through.
+fn account_change(words: &[&str]) -> Option<&'static str> {
+    let name = words[0].rsplit(['/', '\\']).next().unwrap_or(words[0]);
+    let name = [".cmd", ".exe", ".ps1"]
+        .iter()
+        .fold(name, |name, end| name.strip_suffix(end).unwrap_or(name));
+    // `npx wrangler@4 deploy` runs wrangler.
+    let name = name.split('@').next().unwrap_or(name);
+    let rest = &words[1..];
+    let verbs = rest
+        .iter()
+        .copied()
+        .filter(|word| !word.starts_with('-'))
+        .collect::<Vec<_>>();
+    let first = verbs.first().copied().unwrap_or("");
+    let second = verbs.get(1).copied().unwrap_or("");
+    let flag = |wanted: &str| {
+        rest.iter().any(|word| {
+            *word == wanted
+                || word
+                    .strip_prefix(wanted)
+                    .is_some_and(|end| end.starts_with('='))
+        })
+    };
+    let any = |list: &[&str]| verbs.iter().any(|verb| list.contains(verb));
+    // `hosting:channel:deploy` does what its last part says.
+    let action = first.rsplit(':').next().unwrap_or(first);
+    let changes = |list: &[&str]| list.contains(&action);
+    let only_info = rest
+        .iter()
+        .all(|word| ["--version", "-v", "--help", "-h"].contains(word));
+    match name {
+        "netlify" | "ntl" if !only_info => (![
+            "", "status", "login", "logout", "dev", "build", "serve", "help", "link", "unlink",
+            "open", "watch", "logs", "switch",
+        ]
+        .contains(&first)
+            && !changes(&["list", "get"]))
+        .then_some("your Netlify account"),
+        "vercel" | "vc" if !only_info => (![
+            "dev", "build", "whoami", "login", "logout", "help", "ls", "list", "inspect", "logs",
+            "pull", "switch",
+        ]
+        .contains(&first)
+            && !(first == "env" && ["ls", "list", "pull"].contains(&second)))
+        .then_some("your Vercel account"),
+        "wrangler" => {
+            let remote = !flag("--local");
+            let group = [
+                "kv",
+                "kv:namespace",
+                "kv:key",
+                "kv:bulk",
+                "r2",
+                "queues",
+                "vectorize",
+                "hyperdrive",
+                "pages",
+                "workflows",
+            ];
+            ([
+                "deploy", "publish", "delete", "rollback", "secret", "triggers",
+            ]
+            .contains(&first)
+                || (first == "versions" && ["deploy", "upload", "secret"].contains(&second))
+                || (first == "d1"
+                    && (["create", "delete"].contains(&second)
+                        || (["execute", "migrations"].contains(&second) && flag("--remote"))))
+                || (group.contains(&first)
+                    && remote
+                    && verbs.iter().skip(1).any(|verb| {
+                        [
+                            "create", "delete", "put", "deploy", "rename", "purge", "upload",
+                        ]
+                        .contains(verb)
+                    })))
+            .then_some("your Cloudflare account")
+        }
+        "firebase" => changes(&[
+            "deploy",
+            "create",
+            "delete",
+            "remove",
+            "set",
+            "push",
+            "update",
+            "import",
+            "install",
+            "uninstall",
+            "disable",
+            "clone",
+        ])
+        .then_some("your Firebase account"),
+        "gh" => (match first {
+            "repo" => [
+                "create",
+                "delete",
+                "edit",
+                "rename",
+                "archive",
+                "unarchive",
+                "fork",
+                "sync",
+            ]
+            .contains(&second),
+            "release" => ["create", "delete", "edit", "upload", "delete-asset"].contains(&second),
+            "secret" | "variable" => ["set", "delete"].contains(&second),
+            "pr" => [
+                "create", "merge", "close", "reopen", "comment", "review", "edit",
+            ]
+            .contains(&second),
+            "issue" => [
+                "create", "close", "reopen", "comment", "edit", "delete", "transfer",
+            ]
+            .contains(&second),
+            "gist" => ["create", "delete", "edit"].contains(&second),
+            "workflow" => ["run", "enable", "disable"].contains(&second),
+            "api" => {
+                rest.windows(2)
+                    .any(|pair| ["-x", "--method"].contains(&pair[0]) && pair[1] != "get")
+                    || ["-f", "--field", "--raw-field", "--input"]
+                        .iter()
+                        .any(|wanted| flag(wanted))
+            }
+            _ => false,
+        })
+        .then_some("your GitHub account"),
+        "git" => (first == "push" && !flag("--dry-run") && !flag("-n")).then_some("your Git host"),
+        "supabase" => (first == "deploy"
+            || (first == "db" && (second == "push" || (second == "reset" && flag("--linked"))))
+            || (first == "functions" && ["deploy", "delete"].contains(&second))
+            || (first == "secrets" && ["set", "unset"].contains(&second))
+            || (["projects", "branches"].contains(&first)
+                && ["create", "delete"].contains(&second)))
+        .then_some("your Supabase account"),
+        "railway" if !only_info => (![
+            "", "status", "logs", "whoami", "login", "logout", "help", "list", "open", "link",
+            "unlink", "run", "shell",
+        ]
+        .contains(&first))
+        .then_some("your Railway account"),
+        "fly" | "flyctl" => any(&[
+            "deploy", "launch", "create", "destroy", "delete", "set", "unset", "scale", "import",
+            "attach",
+        ])
+        .then_some("your Fly.io account"),
+        "heroku" => changes(&[
+            "create", "destroy", "set", "unset", "add", "deploy", "promote", "rollback", "remove",
+        ])
+        .then_some("your Heroku account"),
+        "aws" if !only_info => (!["", "sts", "configure", "help"].contains(&first)
+            && !["describe", "list", "get", "help", "ls", "wait", "presign"]
+                .iter()
+                .any(|safe| second.starts_with(safe)))
+        .then_some("your AWS account"),
+        "gcloud" => any(&[
+            "deploy",
+            "create",
+            "delete",
+            "update",
+            "set-iam-policy",
+            "add-iam-policy-binding",
+            "remove-iam-policy-binding",
+            "enable",
+            "disable",
+            "submit",
+            "import",
+            "patch",
+            "resize",
+        ])
+        .then_some("your Google Cloud account"),
+        "az" => any(&[
+            "create", "delete", "deploy", "up", "update", "set", "start", "stop", "restart",
+            "import", "purge",
+        ])
+        .then_some("your Azure account"),
+        "doctl" => {
+            any(&["create", "delete", "deploy", "update"]).then_some("your DigitalOcean account")
+        }
+        "terraform" | "tofu" => (["apply", "destroy", "import"].contains(&first)
+            || (first == "state" && ["rm", "mv", "push"].contains(&second)))
+        .then_some("your cloud account"),
+        "pulumi" => (["up", "update", "destroy", "import", "refresh"].contains(&first)
+            || (first == "stack" && second == "rm"))
+            .then_some("your cloud account"),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            // A project's own deploy script, such as the app starter's `wrangler deploy`.
+            let script = if first == "run" { second } else { first };
+            if ["deploy", "release"]
+                .iter()
+                .any(|word| script.contains(word))
+            {
+                return Some("your hosting account");
+            }
+            (["publish", "unpublish", "deprecate", "owner", "access"].contains(&first)
+                || (first == "npm" && second == "publish"))
+                .then_some("the npm registry")
+        }
+        "docker" | "podman" => {
+            (any(&["push"]) || flag("--push")).then_some("your container registry")
+        }
+        "convex" => (["deploy", "import"].contains(&first) || flag("--prod"))
+            .then_some("your Convex account"),
+        "cloudflared" => (first == "tunnel" && ["create", "delete", "route"].contains(&second))
+            .then_some("your Cloudflare account"),
+        "surge" if !only_info => (!["login", "logout", "whoami", "list", "help"].contains(&first))
+            .then_some("your Surge account"),
+        "deployctl" => (first == "deploy").then_some("your Deno Deploy account"),
+        "eas" => (["build", "submit", "update", "deploy"].contains(&first))
+            .then_some("your Expo account"),
+        _ => None,
     }
 }
 
@@ -189,9 +493,13 @@ impl Workspace {
                 tokio::fs::write(path, content).await?;
                 Ok(json!({"written":true}))
             }
+            // A new app's packages may still be installing; commands like `npm run check` need them.
             Operation::Shell { program, args } => match &self.1 {
                 Some(project) => crate::cloud::run(&self.0, project, program, args).await,
-                None => self.process(program, args).await,
+                None => {
+                    crate::starter::installed(&self.0).await;
+                    self.process(program, args).await
+                }
             },
             Operation::Addon { .. } => anyhow::bail!("add-on tools run in the session runner"),
             Operation::Desktop { .. } => anyhow::bail!("desktop tools run in the session runner"),
@@ -205,10 +513,21 @@ impl Workspace {
             | Operation::PageScreenshot {} => {
                 anyhow::bail!("preview tools run in the session runner")
             }
+            Operation::AppStarter { name } => {
+                crate::starter::start_here(&self.0, name)?;
+                // Hand the agent a folder that is ready to run, so its first command doesn't race
+                // the install (and hit the shell's time limit running its own).
+                crate::starter::install(&self.0);
+                crate::starter::installed(&self.0).await;
+                Ok(
+                    json!({"next":"The Cryzo app starter is in this folder: a React site, a Worker API, a D1 database and sign-in. Read AGENTS.md, build what the user asked for on it, check it with preview, then build and publish."}),
+                )
+            }
             Operation::Publish {} | Operation::AppDomains { .. } => {
                 anyhow::bail!("publishing tools run in the session runner")
             }
             Operation::Mcp { .. } => anyhow::bail!("MCP tools run in the session runner"),
+            Operation::Question { .. } => anyhow::bail!("questions run in the session runner"),
             Operation::Diff => {
                 self.process(
                     "git",
@@ -274,7 +593,7 @@ pub(crate) fn command(program: &str, args: &[String], root: &Path) -> Result<Com
 
 /// The file a Windows shell would run for `program`: a path (relative to the project) with a
 /// PATHEXT extension added when it has none, or the first match in the PATH folders.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn resolve(program: &str, root: &Path, path: &std::ffi::OsStr, pathext: &str) -> Option<PathBuf> {
     let extensions: Vec<&str> = pathext
         .split(';')
@@ -308,11 +627,14 @@ async fn capture(reader: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Operation, resolve};
+    use super::Operation;
     use serde_json::json;
 
+    // Windows only, like `resolve`: its file names ignore case, so npm.CMD finds npm.cmd.
+    #[cfg(windows)]
     #[test]
     fn bare_names_find_scripts_on_path_like_a_shell() {
+        use super::resolve;
         let folder = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("npm.cmd"), "@echo off").unwrap();
@@ -378,6 +700,113 @@ mod tests {
         }
         for command in ["windows", "snapshot", "find", "ocr", "wait_for"] {
             assert!(!operation(command).needs_approval(), "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_act_in_outside_accounts_name_the_account() {
+        let shell = |program: &str, args: &[&str]| Operation::Shell {
+            program: program.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        };
+        for (operation, account) in [
+            (
+                shell("netlify", &["sites:create", "--name", "streak-habits"]),
+                "your Netlify account",
+            ),
+            (
+                shell("cmd", &["/c", "npx netlify deploy --prod --dir dist"]),
+                "your Netlify account",
+            ),
+            (
+                shell("npx", &["wrangler@4", "d1", "create", "hearth-habits"]),
+                "your Cloudflare account",
+            ),
+            (
+                shell(
+                    "powershell",
+                    &["-Command", "npm run build; wrangler deploy"],
+                ),
+                "your Cloudflare account",
+            ),
+            (
+                shell(
+                    "wrangler",
+                    &["d1", "execute", "app", "--remote", "--file", "x.sql"],
+                ),
+                "your Cloudflare account",
+            ),
+            (shell("vercel", &["--prod"]), "your Vercel account"),
+            (
+                shell(r"C:\tools\firebase.cmd", &["deploy", "--only", "hosting"]),
+                "your Firebase account",
+            ),
+            (
+                shell("gh", &["repo", "create", "habits", "--public"]),
+                "your GitHub account",
+            ),
+            (
+                shell("gh", &["api", "-X", "DELETE", "repos/a/b"]),
+                "your GitHub account",
+            ),
+            (shell("git", &["push", "origin", "main"]), "your Git host"),
+            (shell("bash", &["-lc", "npm publish"]), "the npm registry"),
+            (shell("fly", &["deploy"]), "your Fly.io account"),
+            (shell("npm", &["run", "deploy"]), "your hosting account"),
+            (
+                shell("bun", &["run", "deploy:prod"]),
+                "your hosting account",
+            ),
+        ] {
+            assert_eq!(operation.outside_account(), Some(account), "{operation:?}");
+        }
+        for operation in [
+            shell("netlify", &["status"]),
+            shell("npx", &["wrangler", "dev"]),
+            shell(
+                "wrangler",
+                &["d1", "execute", "app", "--local", "--command", "select 1"],
+            ),
+            shell("wrangler", &["kv", "key", "put", "a", "b", "--local"]),
+            shell("vercel", &["--version"]),
+            shell("gh", &["pr", "view", "7"]),
+            shell("gh", &["api", "repos/a/b"]),
+            shell("git", &["status"]),
+            shell("npm", &["run", "build"]),
+            shell("npm", &["install", "netlify-cli"]),
+            shell("aws", &["s3", "ls"]),
+            Operation::Write {
+                path: "netlify.toml".into(),
+                content: "deploy".into(),
+            },
+        ] {
+            assert_eq!(operation.outside_account(), None, "{operation:?}");
+        }
+    }
+
+    #[test]
+    fn reading_secret_files_needs_approval_and_examples_do_not() {
+        let read = |path: &str| Operation::Read { path: path.into() };
+        for path in [
+            ".env",
+            "services/api/.env.local",
+            r"app\.env.production",
+            ".dev.vars",
+            ".npmrc",
+            "certs/server.pem",
+            "id_ed25519",
+        ] {
+            assert!(read(path).needs_approval(), "{path}");
+            assert!(read(path).reads_secret(), "{path}");
+        }
+        for path in [
+            ".env.example",
+            ".dev.vars.example",
+            "src/env.ts",
+            "README.md",
+            "keys.ts",
+        ] {
+            assert!(!read(path).needs_approval(), "{path}");
         }
     }
 

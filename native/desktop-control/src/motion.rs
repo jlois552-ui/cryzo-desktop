@@ -96,7 +96,9 @@ impl Indicator {
     }
 
     pub(crate) fn step(&self, step: impl Into<String>) {
-        self.send(Signal::Step { step: step.into() });
+        self.send(Signal::Step {
+            step: crate::common::pill_text(&step.into()),
+        });
     }
 
     /// Starts the cursor glide and outline, and returns when the cursor arrives.
@@ -112,7 +114,7 @@ impl Indicator {
             ((x - target.0).powi(2) + (y - target.1).powi(2)).sqrt()
         }));
         self.send(Signal::Point {
-            step: step.into(),
+            step: crate::common::pill_text(&step.into()),
             rect,
             glide_ms: glide.as_millis() as u64,
         });
@@ -277,7 +279,8 @@ impl Animator {
                 self.ripple = None;
                 self.last_point = now;
                 self.pointing = true;
-                self.outline = Some(rect);
+                // No box around the target: the gliding cursor and its click ripple show it.
+                let _ = rect;
             }
             Signal::Click => {
                 self.ripple = Some(now.max(self.glide + self.glide_time));
@@ -403,13 +406,16 @@ pub(crate) fn paint_pointer(pixels: &mut [u32], size: i32, scale: f32, ripple: O
     }
 }
 
-/// The room an outline image keeps around its element, in physical pixels.
+/// The room an outline image keeps around its element, in physical pixels. The Mac and Linux
+/// overlays still paint an outline when a frame has one; none sets it now.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn outline_pad(scale: f32) -> i32 {
     (16.0 * scale) as i32
 }
 
 /// Paints a soft rounded outline that fills a `width` × `height` image, the element sitting
 /// `outline_pad` inside its edges. None when the element is empty or too large to be worth it.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn paint_outline(width: i32, height: i32, scale: f32) -> Option<Vec<u32>> {
     let pad = outline_pad(scale);
     if width <= pad * 2 || height <= pad * 2 || width * height > 16_000_000 {
@@ -665,7 +671,8 @@ mod tests {
         );
         let start_frame = animator.frame(at(0)).unwrap();
         assert_eq!(start_frame.pointer, Some((80.0, 50.0)));
-        assert_eq!(start_frame.outline, Some(rect));
+        // No box around the target; the cursor shows where Cryzo acts.
+        assert_eq!(start_frame.outline, None);
         assert_eq!(
             animator.frame(at(250)).unwrap().pointer,
             Some((150.0, 120.0))

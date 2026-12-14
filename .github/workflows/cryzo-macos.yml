@@ -1,0 +1,77 @@
+name: Cryzo macOS
+
+# Builds Cryzo's disk image for Apple silicon and Intel Macs. When the Apple secrets are set (see
+# native/MAC-SIGNING.md), the app is signed with the Developer ID certificate and notarized by Apple,
+# so it opens without a warning. Without them it is an unsigned test build: macOS then says it can't
+# check the app, and `xattr -cr "/Applications/Cryzo Desktop.app"` lets it open.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cryzo-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            name: macos-apple-silicon
+          - target: x86_64-apple-darwin
+            name: macos-intel
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+          key: ${{ matrix.target }}
+      - name: Install frontend
+        run: bun install --frozen-lockfile --filter '@cryzo/desktop' --filter '@opencode/app' --filter '@opencode/desktop' --ignore-scripts
+      - name: Build, sign and notarize
+        working-directory: packages/desktop-tauri
+        env:
+          CRYZO_GATEWAY_URL: https://api.cryzo.me
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          if [ "$SIGNED" = "true" ]; then
+            # Tauri imports the certificate into a temporary keychain and notarizes with the API key.
+            export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+            printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$APPLE_API_KEY_PATH"
+          else
+            echo "::warning::No Apple signing secrets: building an unsigned test disk image."
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
+          fi
+          unset APPLE_API_PRIVATE_KEY
+          bunx tauri build --target ${{ matrix.target }} --bundles dmg
+      - name: Check the signature
+        if: env.SIGNED == 'true'
+        run: |
+          app=$(find native/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose "$app"
+          xcrun stapler validate native/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cryzo-${{ matrix.name }}${{ env.SIGNED == 'true' && '' || '-unsigned' }}
+          path: native/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error

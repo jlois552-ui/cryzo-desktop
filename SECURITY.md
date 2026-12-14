@@ -1,47 +1,45 @@
 # Security
 
-## IMPORTANT
+## What Cryzo protects, and what it doesn't
 
-We do not accept AI generated security reports. We receive a large number of
-these and we absolutely do not have the resources to review them all. If you
-submit one that will be an automatic ban from the project.
+Cryzo is a desktop coding agent. It reads and changes files in the project you open, runs commands,
+drives the built-in browser and, if you turn it on, controls other apps on your computer.
 
-## Threat Model
+### Approvals are a guardrail, not a sandbox
 
-### Overview
+- **Ask first** (the default) shows a card before the agent writes a file, runs a command, starts a
+  dev server, calls an MCP tool or acts on another app. Each approval covers that exact action.
+- **Full access** answers those cards for you in one project. It still always asks before:
+  - commands that create, deploy, change or delete things in your outside accounts as you, such as
+    Netlify, Vercel, Cloudflare (`wrangler deploy`), Firebase, GitHub (`gh repo create`,
+    `git push`), cloud CLIs and `npm publish`;
+  - reading files that usually hold keys or passwords (`.env` files, `.dev.vars`, `.npmrc`,
+    private keys), because their contents would be sent to the model's provider.
+- These checks recognize known tools by name. A command that reaches the same service another way
+  (a script, `curl`, `cat .env`) is not caught. The agent runs with your user account's
+  permissions and is **not isolated** from the rest of your computer. For untrusted code, open the
+  project inside a virtual machine or a separate Windows account.
 
-OpenCode is an AI-powered coding assistant that runs locally on your machine. It provides an agent system with access to powerful tools including shell execution, file operations, and web access.
+### Where your data goes
 
-### No Sandbox
+- **Your prompts and the files the agent reads** go to the model you picked: Cryzo's gateway for
+  Cryzo models, or the provider you connected (OpenAI, Anthropic, Google and others) with your own
+  key or plan.
+- **Your API keys and sign-ins** stay on this computer in the Windows Credential Manager. Cryzo's own
+  model keys stay on Cryzo's gateway and never reach the app.
+- **Published apps** are private by default: only you can open them until you make one public.
 
-OpenCode does **not** sandbox the agent. The permission system exists as a UX feature to help users stay aware of what actions the agent is taking - it prompts for confirmation before executing commands, writing files, etc. However, it is not designed to provide security isolation.
+## Reporting a vulnerability
 
-If you need true isolation, run OpenCode inside a Docker container or VM.
+Please report security problems privately with the **Report a vulnerability** button on this
+repository's **Security** tab (GitHub Security Advisories). Don't open a public issue.
 
-### Server Mode
+Include what you found, how to reproduce it and the Cryzo version (Settings, About). We aim to reply
+within 6 business days and will keep you updated until a fix ships.
 
-Server mode is opt-in only. When enabled, set `OPENCODE_SERVER_PASSWORD` to require HTTP Basic Auth. Without this, the server runs unauthenticated (with a warning). It is the end user's responsibility to secure the server - any functionality it provides is not a vulnerability.
+Out of scope:
 
-### Out of Scope
-
-| Category                        | Rationale                                                               |
-| ------------------------------- | ----------------------------------------------------------------------- |
-| **Server access when opted-in** | If you enable server mode, API access is expected behavior              |
-| **Sandbox escapes**             | The permission system is not a sandbox (see above)                      |
-| **LLM provider data handling**  | Data sent to your configured LLM provider is governed by their policies |
-| **MCP server behavior**         | External MCP servers you configure are outside our trust boundary       |
-| **Malicious config files**      | Users control their own config; modifying it is not an attack vector    |
-
----
-
-# Reporting Security Issues
-
-We appreciate your efforts to responsibly disclose your findings, and will make every effort to acknowledge your contributions.
-
-To report a security issue, please use the GitHub Security Advisory ["Report a Vulnerability"](https://github.com/anomalyco/opencode/security/advisories/new) tab.
-
-The team will send a response indicating the next steps in handling your report. After the initial reply to your report, the security team will keep you informed of the progress towards a fix and full announcement, and may ask for additional information or guidance.
-
-## Escalation
-
-If you do not receive an acknowledgement of your report within 6 business days, you may send an email to security@anoma.ly
+- The agent doing something you approved, or anything allowed in Full access other than the two
+  cases above.
+- What a model provider or an MCP server you installed does with data you sent it.
+- Changes you made yourself to Cryzo's configuration files.

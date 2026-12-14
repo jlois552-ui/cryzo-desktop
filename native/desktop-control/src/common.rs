@@ -10,6 +10,31 @@ use anyhow::{Result, bail};
 
 use crate::ax::invisible;
 
+/// What the on-screen pill says for a step: a few words about what Cryzo is doing, like Codex's and
+/// Claude's computer use. The full step, with addresses and typed text, stays in the chat and on
+/// approval cards; the pill is seen by anyone looking at or sharing the screen.
+pub(crate) fn pill_text(step: &str) -> String {
+    let first = step
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let doing = match first.as_str() {
+        "type" | "typing" => "typing",
+        "click" | "clicking" | "double_click" | "right_click" | "click_at" | "select"
+        | "toggle" | "expand" | "collapse" | "add_to_selection" => "clicking",
+        "scroll_down" | "scroll_up" | "scroll_into_view" | "scrolling" => "scrolling",
+        "key" | "pressing" => "pressing keys",
+        "launch" | "launching" => "opening an app",
+        "opening" | "open" => "opening a page",
+        "focus" => "switching windows",
+        "reading" if step.contains("page") => "reading the page",
+        "reading" | "read" => "reading the screen",
+        _ => "working",
+    };
+    format!("Cryzo is {doing}")
+}
+
 /// Set by the global stop hotkey. Once set, every acting call fails until the process restarts.
 pub(crate) static STOPPED: AtomicBool = AtomicBool::new(false);
 /// Elements that disappeared are listed one by one up to this many, then only counted.
@@ -83,6 +108,35 @@ pub(crate) fn outcome_note(outcome: Option<(&str, bool)>, matched: bool) -> &'st
             "\nOutcome was not observed. Returned the normal window update; the action was already sent."
         }
         (None, _) => "",
+    }
+}
+
+#[cfg(test)]
+mod pill_tests {
+    use super::pill_text;
+
+    #[test]
+    fn the_pill_says_what_cryzo_does_without_addresses_or_typed_text() {
+        assert_eq!(
+            pill_text(
+                r#"type edit "Address and search bar" in "Chrome": "https://example.com/secret""#
+            ),
+            "Cryzo is typing"
+        );
+        assert_eq!(
+            pill_text("Opening https://example.com/account?token=1"),
+            "Cryzo is opening a page"
+        );
+        assert_eq!(
+            pill_text(r#"click button "Log In" in "Chrome""#),
+            "Cryzo is clicking"
+        );
+        assert_eq!(pill_text("Reading the page"), "Cryzo is reading the page");
+        assert_eq!(
+            pill_text("Reading the screen"),
+            "Cryzo is reading the screen"
+        );
+        assert_eq!(pill_text(""), "Cryzo is working");
     }
 }
 

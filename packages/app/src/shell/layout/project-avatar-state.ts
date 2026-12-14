@@ -1,7 +1,7 @@
 import { createMemo, type Accessor } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
 import { useGlobal, useServerCtx } from "@/runtime/server/runtime"
-import { sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
+import { asksInFullAccess, sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
 import { ServerConnection } from "@/runtime/server/registry"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 
@@ -63,7 +63,12 @@ export function sessionRequests(data: ServerData, sessionId: string, root: boole
     : data.session.list()
 
   return {
-    permission: !autoApprove && !!sessionPermissionRequest(sessions, data.session.permission.list, sessionId),
+    permission: !!sessionPermissionRequest(
+      sessions,
+      data.session.permission.list,
+      sessionId,
+      autoApprove ? asksInFullAccess : undefined,
+    ),
     form: !!sessionFormRequest(sessions, data.session.form.list, sessionId),
   }
 }
