@@ -19,8 +19,7 @@ function sessionTreeRequest<T>(
 
 /**
  * The outside account a request would act in, such as "your Netlify account", when the engine
- * flagged it. Full access still asks about these, since the agent would be acting as the user
- * somewhere else.
+ * flagged it. The approval card names it, since the agent would be acting as the user somewhere else.
  */
 export function outsideAccount(request: PermissionRequest) {
   const account = request.metadata?.outside
@@ -33,8 +32,11 @@ export function secretFile(request: PermissionRequest) {
   return request.metadata?.secret === true
 }
 
-/** Requests Full access still asks about: changes in outside accounts and reading secret files. */
-export function asksInFullAccess(request: PermissionRequest) {
+/**
+ * Requests that, when the user is asked, each need their own yes rather than an "Always": changes
+ * in outside accounts and reading secret files. Full access approves these like everything else.
+ */
+export function needsOwnApproval(request: PermissionRequest) {
   return !!outsideAccount(request) || secretFile(request)
 }
 

@@ -133,6 +133,12 @@ impl Engine {
         tokio::spawn(async move {
             // A new message lets desktop control act again after a Stop in the previous turn.
             engine.desktop_turn(true).await;
+            let started = std::time::Instant::now();
+            let first = engine
+                .store
+                .desktop_state(&session)
+                .map(|state| state["messages"].as_array().map_or(0, Vec::len))
+                .unwrap_or(0);
             let mut outcome = engine
                 .run_session(&session, &resolved, cancel.clone())
                 .await;
@@ -175,7 +181,16 @@ impl Engine {
                 } else {
                     ("session.execution.succeeded", json!({}))
                 };
-                let _ = engine.record(&session, kind, data);
+                let _ = engine.record(&session, kind, data.clone());
+                crate::analytics::run_finished(
+                    &engine,
+                    &session,
+                    &resolved.model,
+                    first,
+                    started,
+                    kind.trim_start_matches("session.execution."),
+                    data["error"]["message"].as_str(),
+                );
                 running.remove(&session);
                 break;
             }

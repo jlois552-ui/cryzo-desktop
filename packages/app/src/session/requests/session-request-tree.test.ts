@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { FormInfo, PermissionRequest, SessionInfo } from "@opencode/client/promise"
-import { sessionPermissionRequest, sessionFormRequest, sessionTreeIDs } from "@/session/requests/session-request-tree"
+import {
+  needsOwnApproval,
+  sessionPermissionRequest,
+  sessionFormRequest,
+  sessionTreeIDs,
+} from "@/session/requests/session-request-tree"
 
 // SAFETY: the request tree reads only a session's id and parentID.
 const session = (input: { id: string; parentID?: string }) =>
@@ -25,6 +30,23 @@ const question = (id: string, sessionID: string) =>
     metadata: { kind: "question" },
     fields: [{ key: "q0", type: "string" }],
   }) as FormInfo
+
+describe("needsOwnApproval", () => {
+  // SAFETY: the check reads only a permission's metadata.
+  const request = (metadata: Record<string, unknown>) => ({ id: "p", sessionID: "s", metadata }) as PermissionRequest
+  const push = request({ outside: "your Git host" })
+  const secret = request({ secret: true })
+  const edit = request({})
+
+  test("changes in outside accounts and secret-file reads each need their own yes", () => {
+    expect(needsOwnApproval(push)).toBe(true)
+    expect(needsOwnApproval(secret)).toBe(true)
+  })
+
+  test("ordinary requests can be allowed always", () => {
+    expect(needsOwnApproval(edit)).toBe(false)
+  })
+})
 
 describe("sessionTreeIDs", () => {
   test("returns only the current session and its descendants", () => {

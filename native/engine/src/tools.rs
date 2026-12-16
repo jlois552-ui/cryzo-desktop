@@ -135,7 +135,20 @@ impl Operation {
                 .split(|c: char| c.is_whitespace() || "\"'`()".contains(c))
                 .filter(|word| !word.is_empty())
                 .collect::<Vec<_>>();
-            (0..words.len()).find_map(|at| account_change(&words[at..]))
+            // A tool's name counts only where a command starts: first in the command, or after a
+            // launcher (`npx`, `cmd /c`, `bash -c`) or an `env` setting. Elsewhere it's an argument,
+            // such as a file named after the tool.
+            let launcher = |word: &str| {
+                [
+                    "npx", "bunx", "pnpx", "dlx", "x", "exec", "sudo", "env", "call", "start",
+                    "/c", "/k", "-c", "-lc", "-command",
+                ]
+                .contains(&word)
+                    || word.contains('=')
+            };
+            (0..words.len())
+                .filter(|&at| at == 0 || launcher(words[at - 1]))
+                .find_map(|at| account_change(&words[at..]))
         })
     }
 
@@ -757,6 +770,14 @@ mod tests {
                 shell("bun", &["run", "deploy:prod"]),
                 "your hosting account",
             ),
+            (
+                shell("pnpm", &["dlx", "vercel", "deploy"]),
+                "your Vercel account",
+            ),
+            (
+                shell("bash", &["-c", "CI=1 vercel deploy --prod"]),
+                "your Vercel account",
+            ),
         ] {
             assert_eq!(operation.outside_account(), Some(account), "{operation:?}");
         }
@@ -775,6 +796,15 @@ mod tests {
             shell("npm", &["run", "build"]),
             shell("npm", &["install", "netlify-cli"]),
             shell("aws", &["s3", "ls"]),
+            // The tool's name as an argument or a file name, not the command being run.
+            shell(
+                "powershell",
+                &[
+                    "-Command",
+                    "python -I run.py vercel C:\\videos\\vercel-cursor.mp4",
+                ],
+            ),
+            shell("ffmpeg", &["-i", "vercel", "out.mp4"]),
             Operation::Write {
                 path: "netlify.toml".into(),
                 content: "deploy".into(),

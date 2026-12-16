@@ -14,6 +14,7 @@ export default defineConfig({
   define: {
     "import.meta.env.OPENCODE_VERSION": JSON.stringify("0.1.0"),
     "import.meta.env.OPENCODE_TEST_ONBOARDING": JSON.stringify(false),
+    "import.meta.env.CRYZO_REMOTE": JSON.stringify(true),
   },
   build: { target: "es2022" },
 })

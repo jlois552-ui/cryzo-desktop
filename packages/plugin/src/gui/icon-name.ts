@@ -115,6 +115,7 @@ export type IconName =
   | "outline-photo"
   | "outline-quote"
   | "outline-reset"
+  | "outline-restore"
   | "outline-rotate-clockwise"
   | "outline-share"
   | "outline-sliders"

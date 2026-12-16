@@ -1,7 +1,7 @@
 import { createMemo, type Accessor } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
 import { useGlobal, useServerCtx } from "@/runtime/server/runtime"
-import { asksInFullAccess, sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
+import { sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
 import { ServerConnection } from "@/runtime/server/registry"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 
@@ -67,7 +67,8 @@ export function sessionRequests(data: ServerData, sessionId: string, root: boole
       sessions,
       data.session.permission.list,
       sessionId,
-      autoApprove ? asksInFullAccess : undefined,
+      // Full access answers every request, so none of them needs attention.
+      autoApprove ? () => false : undefined,
     ),
     form: !!sessionFormRequest(sessions, data.session.form.list, sessionId),
   }

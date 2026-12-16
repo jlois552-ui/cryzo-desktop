@@ -12,6 +12,7 @@ import { authTokenFromCredentials } from "@/runtime/server/api"
 import { useServerSDK } from "@/runtime/server/client"
 import { showToast } from "@/shell/notifications/toast"
 import { cloudRequest } from "@/shell/cloud/api"
+import { track } from "@/runtime/analytics"
 
 // Dictation has no length limit of its own, as ChatGPT's no longer does: the recording is sent in
 // pieces shorter than the gateway's 60-second cap, and each piece's words land in the composer as
@@ -191,6 +192,7 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     setState("busy", false)
     const text = typeof data?.text === "string" ? data.text.trim() : ""
     if (text) props.onText(`${text} `)
+    if (text) track({ url: sdk.url, password: sdk.http.password }, platform, "dictation_used", { seconds: Math.round(seconds) })
   }
 
   onCleanup(() => stop(true))

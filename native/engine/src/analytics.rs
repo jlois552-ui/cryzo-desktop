@@ -1,0 +1,180 @@
+//! Product analytics: a short list of named events about how Cryzo is used, sent through the Cryzo
+//! gateway to PostHog under the signed-in account's ID. Events never carry message text, code, file
+//! names or URLs; the gateway keeps only known event names and short plain values. Nothing is sent
+//! before sign-in, or once the user turns analytics off in Settings.
+use crate::{remote, service::Engine};
+use axum::{Json, Router, extract::State, routing::post};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
+
+pub fn router(engine: Arc<Engine>) -> Router {
+    Router::new()
+        .route("/api/cryzo/analytics", post(settings))
+        .route("/api/cryzo/events", post(events))
+        .with_state(engine)
+}
+
+/// Whether the user allows analytics; on until they turn it off.
+pub fn enabled(engine: &Engine) -> bool {
+    !matches!(
+        engine.store.desktop_meta_value("analytics", "enabled"),
+        Ok(Some(Value::Bool(false)))
+    )
+}
+
+/// Sends one event in the background; a failure only loses the event.
+pub fn track(engine: &Engine, name: &str, properties: Value) {
+    send(engine, json!([{"name":name,"properties":properties}]));
+}
+
+fn send(engine: &Engine, events: Value) {
+    if !enabled(engine) {
+        return;
+    }
+    let Ok(account) = remote::account() else {
+        return;
+    };
+    tokio::spawn(async move {
+        let _ = remote::call(
+            reqwest::Method::POST,
+            "analytics/events",
+            Some(account),
+            json!({"events":events}),
+        )
+        .await;
+    });
+}
+
+/// `{enabled}` turns analytics on or off; the answer is the setting now in force.
+async fn settings(State(engine): State<Arc<Engine>>, Json(input): Json<Value>) -> Json<Value> {
+    if let Some(enabled) = input["enabled"].as_bool() {
+        let _ = engine
+            .store
+            .desktop_put_meta("analytics", "enabled", Some(&Value::Bool(enabled)));
+    }
+    Json(json!({"enabled":enabled(&engine)}))
+}
+
+/// The app's own events, `{events:[{name, properties}]}`, checked by the gateway.
+async fn events(State(engine): State<Arc<Engine>>, Json(input): Json<Value>) -> Json<Value> {
+    if input["events"].is_array() {
+        send(&engine, input["events"].clone());
+    }
+    Json(json!({}))
+}
+
+/// One event per run, when it ends: the model and mode, how long it took, how many model steps
+/// and tool calls it made and of which kinds, and how it ended. `first` is the number of messages
+/// the conversation had when the run began.
+pub fn run_finished(
+    engine: &Engine,
+    session: &str,
+    model: &Value,
+    first: usize,
+    started: Instant,
+    outcome: &str,
+    error: Option<&str>,
+) {
+    let Ok(state) = engine.store.desktop_state(session) else {
+        return;
+    };
+    let messages = state["messages"].as_array().cloned().unwrap_or_default();
+    let assistant: Vec<_> = messages
+        .iter()
+        .skip(first)
+        .filter(|message| message["type"] == "assistant")
+        .collect();
+    let mut tools = BTreeMap::<String, u64>::new();
+    for part in assistant
+        .iter()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter(|part| part["type"] == "tool")
+    {
+        *tools
+            .entry(tool_kind(part["name"].as_str().unwrap_or_default()))
+            .or_default() += 1;
+    }
+    let mut properties = json!({
+        "model": model["id"],
+        "provider": model["providerID"],
+        "agent": state["info"]["agent"].as_str().unwrap_or("build"),
+        "outcome": outcome,
+        "error": error.map(error_kind),
+        "seconds": started.elapsed().as_secs(),
+        "steps": assistant.len(),
+        "tool_calls": tools.values().sum::<u64>(),
+    });
+    for (kind, count) in tools {
+        properties[format!("tool_{kind}")] = json!(count);
+    }
+    track(engine, "run_finished", properties);
+}
+
+/// A tool's name as a kind worth counting: desktop control and browser-pane tools each as one
+/// kind, and MCP servers' tools, whose names the user's servers choose, as `mcp`.
+fn tool_kind(name: &str) -> String {
+    if name.starts_with("desktop_") {
+        return "desktop".into();
+    }
+    if name.starts_with("page_") {
+        return "page".into();
+    }
+    let known = name.len() <= 24
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if known && !name.contains("__") && !name.starts_with("mcp") {
+        return name.into();
+    }
+    "mcp".into()
+}
+
+/// A run's error as a coarse kind, so the cause is countable without sending the message.
+pub fn error_kind(message: &str) -> &'static str {
+    let message = message.to_lowercase();
+    [
+        ("cryzo free messages", "free_limit"),
+        ("cryzo free's 80 steps", "free_limit"),
+        ("out of cryzo credits", "out_of_credits"),
+        ("need a cryzo plan", "needs_plan"),
+        ("too long", "too_long"),
+        ("usage limit", "subscription_limit"),
+        ("paused until next month", "model_paused"),
+        ("http 4", "provider_refused"),
+        ("http 5", "provider_down"),
+        ("temporarily unavailable", "provider_down"),
+    ]
+    .iter()
+    .find(|(needle, _)| message.contains(needle))
+    .map_or("other", |(_, kind)| kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_kind, tool_kind};
+
+    #[test]
+    fn tools_count_by_kind_without_server_chosen_names() {
+        assert_eq!(tool_kind("desktop_act"), "desktop");
+        assert_eq!(tool_kind("page_read"), "page");
+        assert_eq!(tool_kind("publish"), "publish");
+        assert_eq!(tool_kind("mcp__Acme_Secret_Project__lookup"), "mcp");
+    }
+
+    #[test]
+    fn errors_become_coarse_kinds() {
+        assert_eq!(
+            error_kind("You've used this month's 25 Cryzo Free messages."),
+            "free_limit"
+        );
+        assert_eq!(
+            error_kind("provider returned HTTP 400 Bad Request"),
+            "provider_refused"
+        );
+        assert_eq!(
+            error_kind("The ChatGPT user has reached their Subscription Sharing usage limit."),
+            "subscription_limit"
+        );
+        assert_eq!(error_kind("something new"), "other");
+    }
+}

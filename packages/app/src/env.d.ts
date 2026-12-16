@@ -3,6 +3,8 @@ interface ImportMetaEnv {
   readonly VITE_OPENCODE_SERVER_HOST: string
   readonly VITE_OPENCODE_SERVER_PORT: string
   readonly VITE_OPENCODE_CHANNEL?: "local" | "dev" | "beta" | "prod"
+  /** Set by the remote control web app's build (`packages/remote-web`), which reaches the engine through the relay. */
+  readonly CRYZO_REMOTE?: boolean
 
 
   readonly VITE_SENTRY_DSN?: string

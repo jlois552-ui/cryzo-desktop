@@ -21,6 +21,8 @@ export async function cloudRequest(input: {
     | "apps/unpublish"
     | "apps/data"
     | "transcribe"
+    | "events"
+    | "analytics"
     | "apps/secrets"
     | "apps/secrets/set"
     | "apps/secrets/delete"

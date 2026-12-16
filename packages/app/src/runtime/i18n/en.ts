@@ -830,20 +830,23 @@ export const dict = {
   "mic.unavailable": "This window can't use a microphone.",
   "mic.timeout": "The microphone didn't respond. Check that no other app is using it, then try again.",
   "mic.denied": "Cryzo can't use the microphone. Allow it in Windows Settings → Privacy & security → Microphone.",
+  "settings.analytics.title": "Share usage analytics",
+  "settings.analytics.description":
+    "Helps improve Cryzo by counting which features and models get used. It never includes your messages, code, file names or links.",
   "mic.denied.macos": "Cryzo can't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.",
   "mic.denied.browser": "This browser blocked the microphone. Allow it for this site in the browser's settings (on iPhone: Settings → Apps → Safari → Microphone), then tap the mic again.",
   "access.ask": "Ask first",
   "access.full": "Full access",
   "access.ask.tooltip": "Cryzo asks before it edits files, runs commands or uses the browser and computer. Click for Full access in this project.",
   "access.full.tooltip":
-    "Cryzo edits files, runs commands and uses the browser and computer without asking in this project, but still asks before changing your other accounts. Click to ask first again.",
+    "Cryzo edits files, runs commands and uses the browser and computer without asking in this project, including commands in your other accounts such as git push. Click to ask first again.",
   "permission.outside":
-    "This command acts in {{account}} as you, outside this computer. Cryzo asks about these even in Full access.",
+    "This command acts in {{account}} as you, outside this computer. Each one gets its own yes; Full access approves them too.",
   "permission.secret":
-    "This file usually holds keys or passwords. Reading it sends its contents to the model's provider. Cryzo asks about these even in Full access.",
+    "This file usually holds keys or passwords. Reading it sends its contents to the model's provider. Each one gets its own yes; Full access approves them too.",
   "access.full.on.title": "Full access in this project",
   "access.full.on.description":
-    "Cryzo won't ask before it edits files, runs commands or uses the browser and computer here. It still asks before changing your other accounts, like Netlify or GitHub.",
+    "Cryzo won't ask before it edits files, runs commands, uses the browser and computer, or acts in your accounts like GitHub here.",
   "access.full.off.title": "Asking first again",
   "access.full.off.description": "Cryzo will ask before each change in this project.",
   "newApp.title": "Build an app",

@@ -27,6 +27,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { DialogImportConversations, importRequest } from "@/new-session/import-dialog"
 import { ServerProvider } from "@/runtime/server/current"
 import type { ServerConnection } from "@/runtime/server/registry"
+import { analyticsEnabled } from "@/runtime/analytics"
 
 const AutoApprovePermissionsSetting: Component = () => {
   const language = useLanguage()
@@ -41,6 +42,35 @@ const AutoApprovePermissionsSetting: Component = () => {
         <Switch
           checked={settings.permissions.autoApproveDefault()}
           onChange={(checked) => settings.permissions.setAutoApproveDefault(checked)}
+        />
+      </div>
+    </SettingsRow>
+  )
+}
+
+const AnalyticsSetting: Component<{ server: ServerConnection.Any }> = (props) => {
+  const language = useLanguage()
+  const platform = usePlatform()
+  const server = () => ({ url: props.server.http.url, password: props.server.http.password })
+  // The engine keeps the choice, so it covers the computer and the phone alike.
+  const [enabled, { mutate }] = createResource(
+    () => props.server,
+    () => analyticsEnabled(server(), platform).catch(() => true),
+    { initialValue: true },
+  )
+
+  return (
+    <SettingsRow
+      title={language.t("settings.analytics.title")}
+      description={language.t("settings.analytics.description")}
+    >
+      <div data-action="settings-analytics">
+        <Switch
+          checked={enabled()}
+          onChange={(checked) => {
+            mutate(checked)
+            void analyticsEnabled(server(), platform, checked).then(mutate, () => mutate(!checked))
+          }}
         />
       </div>
     </SettingsRow>
@@ -293,6 +323,8 @@ export const SettingsGeneral: Component<{ server?: ServerConnection.Any }> = (pr
         </SettingsRow>
 
         <FollowUpBehaviorSetting />
+
+        <Show when={props.server}>{(server) => <AnalyticsSetting server={server()} />}</Show>
 
         <Show when={addonsBuild}>
           <AddonSettingsRows />

@@ -25,6 +25,7 @@ use uiautomation::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
@@ -435,7 +436,9 @@ impl Desktop {
         let lines = top
             .iter()
             .chain(self.dialogs(&top).iter())
-            .filter(|window| !window.is_offscreen().unwrap_or(true))
+            // Minimized windows can't be read or clicked. Not `is_offscreen`, which is true for
+            // every window while the display is off.
+            .filter(|window| !unsafe { IsIconic(HWND(hwnd(window) as *mut _)) }.as_bool())
             .filter_map(|window| {
                 let title = clean(&window.get_name().ok()?);
                 if title.is_empty() {
@@ -1474,21 +1477,18 @@ impl Desktop {
         Ok(format!("{update}{}", outcome_note(outcome, matched)))
     }
 
+    /// The open top-level windows, front first. Listed by Windows itself rather than by walking
+    /// UI Automation's tree from the desktop: with the display off (a closed laptop lid while the
+    /// user works from their phone), that tree shows almost nothing, though every app still runs.
     fn top_level(&self) -> Result<Vec<UIElement>> {
-        let root = self.automation.get_root_element()?;
-        Ok(
-            std::iter::successors(self.walker.get_first_child(&root).ok(), |element| {
-                self.walker.get_next_sibling(element).ok()
+        Ok(visible_windows()
+            .into_iter()
+            .filter_map(|window| {
+                self.automation
+                    .element_from_handle(Handle::from(window))
+                    .ok()
             })
-            // The overlay's own windows are not something to act on, and their titles would
-            // match a query like "cryzo".
-            .filter(|window| {
-                !window
-                    .get_classname()
-                    .is_ok_and(|class| class.starts_with("CryzoOverlay"))
-            })
-            .collect(),
-        )
+            .collect())
     }
 
     /// The on-screen overlay, started by the first action. None when it could not start.
@@ -2006,6 +2006,23 @@ fn titled(window: HWND) -> bool {
     !window.is_invalid()
         && unsafe { IsWindowVisible(window) }.as_bool()
         && unsafe { GetWindowTextLengthW(window) } > 0
+        && !cloaked(window)
+}
+
+/// Windows on another virtual desktop, and suspended or hidden app frames, count as visible to
+/// Windows but can't be seen or used.
+fn cloaked(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+    }
+    .is_ok()
+        && cloaked != 0
 }
 
 /// Whether a window shows UI Automation almost nothing beyond its title bar, as games, canvases,

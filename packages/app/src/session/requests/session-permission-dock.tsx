@@ -4,7 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { Icon } from "@opencode/ui/icon"
 import { useLanguage } from "@/runtime/i18n/language"
-import { asksInFullAccess, outsideAccount, secretFile } from "./session-request-tree"
+import { needsOwnApproval, outsideAccount, secretFile } from "./session-request-tree"
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
@@ -41,7 +41,7 @@ export function SessionPermissionDock(props: {
               {language.t("ui.permission.deny")}
             </Button>
             {/* Each change in an outside account, and each secret-file read, gets its own yes. */}
-            <Show when={!asksInFullAccess(props.request)}>
+            <Show when={!needsOwnApproval(props.request)}>
               <Button
                 variant="neutral"
                 size="normal"
