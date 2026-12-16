@@ -34,5 +34,5 @@ export async function analyticsEnabled(server: { url: string; password?: string 
     body: enabled === undefined ? {} : { enabled },
     fallback: "",
   })
-  return data.enabled !== false
+  return data.enabled === true
 }

@@ -513,10 +513,10 @@ fn gateway_refusal(message: &str) -> Option<String> {
         ));
     }
     if message.starts_with("You're out of Cryzo credits") {
-        return Some("You're out of Cryzo credits. Add more or upgrade in Plan & billing, or pick DeepSeek or Qwen to keep going.".to_owned());
+        return Some("You're out of Cryzo credits. Add more or upgrade in Plan & billing, or pick a free model to keep going.".to_owned());
     }
     if message.starts_with("paid models need a Cryzo plan") {
-        return Some("Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick DeepSeek or Qwen to keep going for free, or choose a plan in Settings → Plan & billing.".to_owned());
+        return Some("Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick a free model to keep going, or choose a plan in Settings → Plan & billing.".to_owned());
     }
     // The engine trims each request to fit, so these mean a single message or tool result is too big.
     if message == "invalid messages" || message == "invalid body size" {
@@ -538,6 +538,7 @@ fn gateway_refusal(message: &str) -> Option<String> {
         "Cryzo Free is temporarily unavailable",
         "This model is paused until next month. Pick another model to keep going.",
         "This model isn't available on Cryzo yet. Pick another model.",
+        "Qwen is currently unavailable. Pick DeepSeek or another model to keep going.",
     ]
     .contains(&message)
     .then(|| message.to_owned())

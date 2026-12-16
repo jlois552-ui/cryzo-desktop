@@ -1,8 +1,8 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
-import { useDialog } from "@opencode/ui/context/dialog"
 import { createResource, For, onCleanup, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useCryzoAccountActions } from "@/providers/cryzo-account"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { authTokenFromCredentials } from "@/runtime/server/api"
@@ -33,7 +33,6 @@ export function CryzoPlan() {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
-  const dialog = useDialog()
   const [state, setState] = createStore({ busy: false, code: "" })
 
   const request = async (path: string, body?: unknown) => {
@@ -53,12 +52,19 @@ export function CryzoPlan() {
     return data
   }
 
-  const [billing, { refetch }] = createResource(() =>
+  const [billing, { mutate, refetch }] = createResource(() =>
     request("").then((result) => (result?.signedIn ? (result.data as Billing) : null)),
   )
   const focus = () => void refetch()
   addEventListener("focus", focus)
   onCleanup(() => removeEventListener("focus", focus))
+  onCleanup(sdk.event.on("credential.updated", focus))
+  const account = useCryzoAccountActions(focus, () => {
+    setState("code", "")
+    mutate(null)
+    focus()
+  })
+  const busy = () => state.busy || account.busy()
 
   const fail = (error: unknown) =>
     showToast({
@@ -72,7 +78,7 @@ export function CryzoPlan() {
     await request(path, body)
       .then((result) => {
         const url = result?.data?.url
-        if (typeof url !== "string") return
+        if (typeof url !== "string") throw new Error(language.t("billing.checkoutUnavailable"))
         platform.openExternal(url)
         showToast({ title: language.t("billing.opened"), description: language.t("billing.opened.body") })
       })
@@ -90,16 +96,6 @@ export function CryzoPlan() {
       })
       .catch(fail)
     setState("busy", false)
-  }
-
-  const signIn = async () => {
-    const { DialogConnectProvider, useProviderConnectController } = await import("@/providers/connect/dialog")
-    const controller = useProviderConnectController()
-    controller.select("cryzo")
-    void dialog.show(
-      () => <DialogConnectProvider controller={controller} standalone />,
-      () => void refetch(),
-    )
   }
 
   const current = () => billing()?.plans.find((plan) => plan.id === billing()?.plan)
@@ -120,7 +116,7 @@ export function CryzoPlan() {
               <SettingsList variant="catalog">
                 <div class="settings-provider-row">
                   <span class="settings-provider-description">{language.t("billing.signIn")}</span>
-                  <Button size="normal" variant="neutral" onClick={() => void signIn()}>
+                  <Button size="normal" variant="neutral" onClick={() => void account.signIn()}>
                     {language.t("billing.signIn.action")}
                   </Button>
                 </div>
@@ -134,21 +130,30 @@ export function CryzoPlan() {
                 <div class="settings-provider-copy">
                   <div class="settings-provider-main">
                     <span class="settings-provider-name">{current()?.name ?? value().plan}</span>
-                    <Badge>{language.t("billing.credits", { credits: String(value().credits) })}</Badge>
+                    <Show when={value().plan !== "free" || !value().freeMessages}>
+                      <Badge>{language.t("billing.credits", { credits: String(value().credits) })}</Badge>
+                    </Show>
                   </div>
                   <Show when={value().plan === "free" ? value().freeMessages : undefined}>
                     {(free) => (
-                      <p class="settings-provider-description" data-slot="cryzo-plan-free-messages">
-                        {language.t("billing.free", {
-                          left: String(Math.max(0, free().monthly - free().usedThisMonth)),
-                          monthly: String(free().monthly),
-                          today: String(Math.max(0, Math.min(free().daily - free().usedToday, free().monthly - free().usedThisMonth))),
-                          daily: String(free().daily),
-                        })}
-                      </p>
+                      <>
+                        <p class="settings-provider-description" data-slot="cryzo-plan-free-messages">
+                          {language.t("billing.free", {
+                            left: String(Math.max(0, free().monthly - free().usedThisMonth)),
+                            monthly: String(free().monthly),
+                            today: String(Math.max(0, Math.min(free().daily - free().usedToday, free().monthly - free().usedThisMonth))),
+                            daily: String(free().daily),
+                          })}
+                        </p>
+                        <Show when={value().credits > 0}>
+                          <p class="settings-provider-description">
+                            {language.t("billing.bonusCredits", { credits: String(value().credits) })}
+                          </p>
+                        </Show>
+                      </>
                     )}
                   </Show>
-                  <Show when={value().credits > 0 ? value().messagesLeft : undefined}>
+                  <Show when={value().plan !== "free" && value().credits > 0 ? value().messagesLeft : undefined}>
                     {(left) => (
                       <p class="settings-provider-description" data-slot="cryzo-plan-estimate">
                         {language.t("billing.estimate", {
@@ -167,12 +172,12 @@ export function CryzoPlan() {
                     )}
                   </Show>
                 </div>
-                <div class="flex shrink-0 gap-2">
+                <div class="flex shrink-0 flex-wrap justify-end gap-2">
                   <Show when={value().subscribed}>
                     <Button
                       size="normal"
                       variant="neutral"
-                      disabled={state.busy || !value().payments}
+                      disabled={busy() || !value().payments}
                       onClick={() => void openStripe("/checkout", { topUp: true })}
                     >
                       {language.t("billing.topUp")}
@@ -180,15 +185,23 @@ export function CryzoPlan() {
                     <Button
                       size="normal"
                       variant="ghost-muted"
-                      disabled={state.busy}
+                      disabled={busy()}
                       onClick={() => void openStripe("/portal", {})}
                     >
                       {language.t("billing.manage")}
                     </Button>
                   </Show>
+                  <Button size="normal" variant="ghost-muted" disabled={busy()} onClick={() => void account.signOut()}>
+                    {language.t("sidebar.account.signOut")}
+                  </Button>
                 </div>
               </div>
 
+              <Show when={!value().payments}>
+                <div class="settings-provider-row" data-slot="cryzo-plan-checkout-unavailable">
+                  <p class="settings-provider-description">{language.t("billing.checkoutUnavailable")}</p>
+                </div>
+              </Show>
               <For each={paid()}>
                 {(plan) => (
                   <div class="settings-provider-row" data-slot="cryzo-plan-option">
@@ -208,7 +221,7 @@ export function CryzoPlan() {
                       <Button
                         size="normal"
                         variant="neutral"
-                        disabled={state.busy || !value().payments}
+                        disabled={busy() || (!value().subscribed && !value().payments)}
                         // A subscriber changes plan in the Customer Portal, which prorates it.
                         onClick={() =>
                           void (value().subscribed
@@ -261,7 +274,7 @@ export function CryzoPlan() {
                     value={state.code}
                     onInput={(event) => setState("code", event.currentTarget.value)}
                   />
-                  <Button type="submit" size="normal" variant="neutral" disabled={state.busy || !state.code.trim()}>
+                  <Button type="submit" size="normal" variant="neutral" disabled={busy() || !state.code.trim()}>
                     {language.t("billing.referral.apply")}
                   </Button>
                 </form>

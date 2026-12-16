@@ -43,6 +43,7 @@ pub struct Engine {
     pub(crate) login_attempts: crate::free_tier::Attempts,
     pub(crate) chatgpt_attempts: crate::chatgpt::Attempts,
     pub(crate) chatgpt_token: crate::chatgpt::Token,
+    pub(crate) desktop_version: std::sync::OnceLock<String>,
     /// Started on first use, because it owns a UI Automation thread and a global hotkey.
     pub(crate) desktop: std::sync::OnceLock<Result<cryzo_desktop_control::DesktopThread, String>>,
     /// (session, app) pairs the user already approved under the "ask once per app" setting.
@@ -58,6 +59,10 @@ pub struct Engine {
 }
 
 impl Engine {
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.desktop_events.subscribe()
+    }
+
     pub fn open(path: &std::path::Path) -> Result<Self> {
         // Recovery may reset running claims only after the previous process has released ownership.
         let ownership = std::fs::File::options()
@@ -86,6 +91,7 @@ impl Engine {
             login_attempts: Mutex::new(HashMap::new()),
             chatgpt_attempts: Mutex::new(HashMap::new()),
             chatgpt_token: Mutex::new(None),
+            desktop_version: std::sync::OnceLock::new(),
             running: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
             forms: Mutex::new(HashMap::new()),

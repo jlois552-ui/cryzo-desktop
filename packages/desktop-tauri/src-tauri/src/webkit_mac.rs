@@ -33,7 +33,18 @@ pub fn call(
         };
         // SAFETY: WebKit passes a live NSError or null.
         if let Some(error) = unsafe { error.as_ref() } {
-            finish(Err(error.localizedDescription().to_string()));
+            // WebKit's description only says "A JavaScript exception occurred"; the exception's own
+            // message, which says what failed, is in the error's details.
+            let message = error
+                .userInfo()
+                .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+                .and_then(|value| value.downcast::<NSString>().ok())
+                .map(|message| message.to_string());
+            let description = error.localizedDescription().to_string();
+            finish(Err(match message {
+                Some(message) => format!("{description}: {message}"),
+                None => description,
+            }));
             return;
         }
         // SAFETY: a live object or null; the script returns a JSON string.

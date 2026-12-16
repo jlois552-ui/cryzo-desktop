@@ -275,6 +275,7 @@ export const DESKTOP_NATIVE_ENGLISH = {
   "desktop.menu.supportForum": "Support Forum",
   "desktop.menu.shareFeedback": "Share Feedback",
   "desktop.menu.reportBug": "Report a Bug",
+  "desktop.menu.reportContent": "Report Inappropriate AI Output",
   "desktop.menu.ariaLabel": "Cryzo menu",
 
   "desktop.cli.installed.title": "CLI Installed",

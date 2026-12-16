@@ -22,7 +22,6 @@ use tokio::sync::Mutex;
 /// routing.
 pub const MODELS: &[&str] = &[
     "deepseek/deepseek-v4.1-flash-1214",
-    "qwen/qwen4-35b-a3b",
     "recursive/flint-v1.1:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "nvidia/nemotron-3.5-super-vl:free",
@@ -270,6 +269,9 @@ async fn forward(
     .await
     .map_err(|_| error("cannot reach Cryzo billing"))?;
     let status = response.status();
+    if status == StatusCode::UNAUTHORIZED {
+        return Ok(Json(json!({"signedIn":false})));
+    }
     let data: Value = response
         .json()
         .await
@@ -415,12 +417,12 @@ async fn status(
                 .map_err(error)?;
             attempt.status = "complete".into();
             attempt.code.clear();
-            for kind in [
-                "integration.updated",
-                "provider.updated",
-                "model.updated",
-                "credential.updated",
-            ] {
+            crate::desktop_models::notify_credentials(
+                &engine.desktop_events,
+                "cryzo",
+                Some("cred_cryzo"),
+            );
+            for kind in ["integration.updated", "provider.updated", "model.updated"] {
                 let _ = engine
                     .desktop_events
                     .send(crate::desktop_api::event(kind, json!({})));

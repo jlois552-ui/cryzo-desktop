@@ -9,8 +9,9 @@ because it runs your commands and, when you ask, drives other apps.
 
 ## 1. Partner Center (you, once; works on a phone)
 
-1. Sign up at https://storedeveloper.microsoft.com as an individual developer and finish identity
-   verification.
+1. Sign up at https://storedeveloper.microsoft.com and finish identity verification. Use the account
+   type that matches how you publish Cryzo. See sections 10.8 and 10.14 of the
+   [Microsoft Store policies](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies).
 2. In Partner Center, choose **Apps and games → New product → MSIX or PWA app** and reserve the name
    **Cryzo**.
 3. Open the app's **Product identity** page and copy three values:
@@ -29,8 +30,13 @@ Without the three variables the package has a test identity: it builds, but can'
 
 ## 3. Submit
 
-In the app's submission: upload the `.msix`, add screenshots and the description, set the age rating,
-link the privacy policy (cryzo.me/privacy), and explain the **runFullTrust** capability:
+In the app's submission, upload the `.msix`, add screenshots and the description, set the age
+rating, and link the published privacy policy. Disclose live generative AI in both the listing and
+Partner Center. Explain that **Help → Report Inappropriate AI Output** opens a private email to
+Cryzo support, with no conversation data filled in. The support inbox reviews reports and follows up.
+Disclose Stripe as the third-party checkout provider if paid features are enabled for the Store build.
+
+Explain the **runFullTrust** capability:
 
 > Cryzo is a coding agent. It runs the build and test commands the user approves in their own project
 > folders, and, when the user turns on computer use, operates other apps on their behalf. These need
@@ -40,6 +46,7 @@ Certification usually takes a few days. Expect questions about full trust the fi
 
 ## Before submitting
 
-- Install the package on a clean Windows PC (or a new Windows account) and check: sign-in, a project,
-  an approval, the preview, computer use, dictation and a `cryzo://` sign-in link.
+- Match the manifest identity exactly against Partner Center and run the Windows App Certification Kit.
+- On clean Windows, check sign-in and sign-out, a project, an approval, preview, computer use,
+  dictation, the report menu, and a `cryzo://` sign-in link. Confirm the analytics switch starts off.
 - Each new submission needs a higher version in `tauri.conf.json` (the fourth part stays 0).

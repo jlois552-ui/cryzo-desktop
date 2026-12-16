@@ -29,6 +29,38 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
+    pub fn watch_account_sign_out(&self, app: &tauri::AppHandle) {
+        let mut events = self.engine.subscribe_events();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                use tokio::sync::broadcast::error::RecvError;
+                match events.recv().await {
+                    Ok(event)
+                        if event["type"] == "credential.switched"
+                            && event["data"]["integrationID"] == "cryzo"
+                            && event
+                                .pointer("/data/credentialID")
+                                .is_some_and(Value::is_null) => {}
+                    Err(RecvError::Lagged(_)) if remote::saved().is_none() => {}
+                    Err(RecvError::Closed) => break,
+                    _ => continue,
+                }
+                if let Some(host) = app.try_state::<Self>() {
+                    {
+                        let mut link = host.remote.lock().await;
+                        if remote::saved().is_some() {
+                            continue;
+                        }
+                        link.take();
+                    }
+                    host.stay_awake().await;
+                    host.start_at_sign_in(&app).await;
+                }
+            }
+        });
+    }
+
     pub async fn start(
         directory: &Path,
         engine: Arc<Engine>,

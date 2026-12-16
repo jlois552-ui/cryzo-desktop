@@ -30,6 +30,12 @@ fn deep_links(links: State<'_, Links>) -> Vec<String> {
 type NativeResult = Result<Value, String>;
 
 #[tauri::command]
+async fn report_renderer_fault(engine: State<'_, Arc<Engine>>) -> Result<(), String> {
+    cryzo_engine::analytics::renderer_error(&engine);
+    Ok(())
+}
+
+#[tauri::command]
 fn bootstrap(engine: State<'_, Arc<Engine>>) -> NativeResult {
     Ok(
         json!({"sessions":engine.store.sessions().map_err(|error|error.to_string())?,"catalog":&*engine.catalog()}),
@@ -282,6 +288,11 @@ fn main() {
             engine.install_pane(Arc::new(browser::PreviewPane(app.handle().clone())));
             // New models reach Cryzo from the live catalog, checked now and every hour.
             tauri::async_runtime::block_on(async {
+                cryzo_engine::analytics::desktop_start(
+                    &engine,
+                    &directory,
+                    app.package_info().version.to_string(),
+                );
                 engine.refresh_catalog();
                 engine.split_old_sessions();
             });
@@ -291,6 +302,7 @@ fn main() {
                 hidden,
             ))?;
             tauri::async_runtime::block_on(host.start_at_sign_in(app.handle()));
+            host.watch_account_sign_out(app.handle());
             app.manage(host);
             app.manage(engine);
             Ok(())
@@ -301,6 +313,7 @@ fn main() {
             desktop_call,
             native_fetch,
             native_interrupt,
+            report_renderer_fault,
             native_socket_open,
             native_socket_send,
             native_socket_close,

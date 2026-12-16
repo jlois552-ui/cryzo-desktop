@@ -5,7 +5,7 @@
 use crate::{remote, service::Engine};
 use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()
@@ -14,12 +14,45 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .with_state(engine)
 }
 
-/// Whether the user allows analytics; on until they turn it off.
+/// Whether the user has chosen to share diagnostics and analytics.
 pub fn enabled(engine: &Engine) -> bool {
-    !matches!(
+    matches!(
         engine.store.desktop_meta_value("analytics", "enabled"),
-        Ok(Some(Value::Bool(false)))
+        Ok(Some(Value::Bool(true)))
     )
+}
+
+pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
+    let _ = engine.desktop_version.set(version.clone());
+    let marker = directory.join("diagnostics-panic");
+    if let Ok(previous) = std::fs::read_to_string(&marker) {
+        let _ = std::fs::remove_file(&marker);
+        if !previous.is_empty()
+            && previous.len() <= 32
+            && previous.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            track(
+                engine,
+                "desktop_error",
+                json!({"error":"native_panic","platform":std::env::consts::OS,"version":previous}),
+            );
+        }
+    }
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Panic hooks can run while a store lock is held. The marker contains only the release,
+        // and consent is checked before it can ever leave this computer on the next start.
+        let _ = std::fs::write(&marker, &version);
+        previous_hook(info);
+    }));
+}
+
+pub fn renderer_error(engine: &Engine) {
+    track(
+        engine,
+        "desktop_error",
+        json!({"error":"renderer_exception","platform":std::env::consts::OS,"version":engine.desktop_version.get()}),
+    );
 }
 
 /// Sends one event in the background; a failure only loses the event.
@@ -100,6 +133,8 @@ pub fn run_finished(
         "agent": state["info"]["agent"].as_str().unwrap_or("build"),
         "outcome": outcome,
         "error": error.map(error_kind),
+        "version": engine.desktop_version.get(),
+        "platform": std::env::consts::OS,
         "seconds": started.elapsed().as_secs(),
         "steps": assistant.len(),
         "tool_calls": tools.values().sum::<u64>(),
@@ -143,6 +178,9 @@ pub fn error_kind(message: &str) -> &'static str {
         ("http 4", "provider_refused"),
         ("http 5", "provider_down"),
         ("temporarily unavailable", "provider_down"),
+        ("timed out", "provider_timeout"),
+        ("could not connect", "provider_connection"),
+        ("connection ended", "provider_connection"),
     ]
     .iter()
     .find(|(needle, _)| message.contains(needle))

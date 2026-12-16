@@ -1,4 +1,5 @@
 import type { DesktopNativeKey } from "@/runtime/i18n/desktop-native"
+import { REPORT_CONTENT_HREF } from "./report-link"
 
 export type DesktopMenuPlatform = "macos" | "windows"
 
@@ -285,6 +286,11 @@ export const DESKTOP_MENU: DesktopMenu[] = [
         type: "item",
         labelKey: "desktop.menu.reportBug",
         href: "https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml",
+      },
+      {
+        type: "item",
+        labelKey: "desktop.menu.reportContent",
+        href: REPORT_CONTENT_HREF,
       },
     ],
   },

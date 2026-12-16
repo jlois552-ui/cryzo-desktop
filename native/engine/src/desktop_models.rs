@@ -503,9 +503,14 @@ async fn disconnect(
         .context("credential owner missing")
         .map_err(error)?
         .to_owned();
-    if provider == "cryzo"
-        && let Ok(base) = crate::free_tier::gateway()
-    {
+    // Serialize against device login so a completed poll can't overwrite the switch.
+    let mut login_attempts = if provider == "cryzo" {
+        Some(engine.login_attempts.lock().await)
+    } else {
+        None
+    };
+    if provider == "cryzo" {
+        let base = crate::free_tier::gateway().map_err(error)?;
         if !crate::free_tier::issued_by(&entry, &base) {
             return Err(error(
                 "restore the original gateway configuration before disconnecting this account",
@@ -513,30 +518,44 @@ async fn disconnect(
         }
         let token = tokio::task::spawn_blocking(|| Credentials::get("cryzo"))
             .await
-            .map_err(error)?
             .map_err(error)?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .map_err(error)?;
-        // A disconnected device must stop authorizing requests before forgetting its token.
-        let response = client
-            .post(format!("{base}/api/auth/sign-out"))
-            .bearer_auth(token)
-            .header("origin", &base)
-            .json(&json!({}))
-            .send()
-            .await
-            .map_err(|_| error("could not revoke the desktop connection; retry disconnect"))?;
-        if !response.status().is_success() && response.status() != StatusCode::UNAUTHORIZED {
-            return Err(error(
-                "could not revoke the desktop connection; retry disconnect",
-            ));
+        match token {
+            Ok(token) => {
+                let response = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(20))
+                    .build()
+                    .map_err(error)?
+                    .post(format!("{base}/api/auth/sign-out"))
+                    .bearer_auth(token)
+                    .header("origin", &base)
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .map_err(|_| error("Could not reach Cryzo to sign out. Try again."))?;
+                if !response.status().is_success() && response.status() != StatusCode::UNAUTHORIZED
+                {
+                    return Err(error("Could not revoke the Cryzo session. Try again."));
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<keyring::Error>(),
+                    Some(keyring::Error::NoEntry)
+                ) => {}
+            Err(err) => return Err(error(err)),
         }
     }
     if provider == "openai" {
         *engine.chatgpt_token.lock().await = None;
+    }
+    if provider == "cryzo" {
+        // The relay has a separate credential. Don't let a paired phone retain access to a
+        // desktop that's changing Cryzo accounts, including across a desktop restart.
+        tokio::task::spawn_blocking(|| Credentials::remove(crate::remote::CREDENTIAL))
+            .await
+            .map_err(error)?
+            .map_err(error)?;
     }
     let credential_provider = provider.clone();
     tokio::task::spawn_blocking(move || Credentials::remove(&credential_provider))
@@ -547,6 +566,9 @@ async fn disconnect(
         .store
         .desktop_put_meta("credentials", &id, None)
         .map_err(error)?;
+    if let Some(attempts) = &mut login_attempts {
+        attempts.clear();
+    }
     notify_credentials(&engine.desktop_events, &provider, None);
     Ok(StatusCode::NO_CONTENT)
 }

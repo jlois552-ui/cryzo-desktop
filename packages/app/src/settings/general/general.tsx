@@ -55,8 +55,8 @@ const AnalyticsSetting: Component<{ server: ServerConnection.Any }> = (props) =>
   // The engine keeps the choice, so it covers the computer and the phone alike.
   const [enabled, { mutate }] = createResource(
     () => props.server,
-    () => analyticsEnabled(server(), platform).catch(() => true),
-    { initialValue: true },
+    () => analyticsEnabled(server(), platform).catch(() => false),
+    { initialValue: false },
   )
 
   return (

@@ -25,8 +25,10 @@ export function SessionPublishPill(props: { directory: string; sessionID?: strin
   })
   onCleanup(() => stopWatching?.())
 
+  // Checked when the agent stops, and as soon as it shows a site, so Publish is there while it keeps
+  // polishing rather than only at the end.
   const [app, { refetch }] = createResource(
-    () => (props.idle ? props.directory : undefined),
+    () => (props.idle || previewed() ? props.directory : undefined),
     (directory) =>
       cloudRequest({
         url: sdk.url,
