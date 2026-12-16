@@ -1,13 +1,6 @@
 import { batch, untrack, type Accessor } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
-import type {
-  ComposerAgentPart,
-  ComposerFilePart,
-  ComposerSkillPart,
-  ComposerSessionPart,
-  ComposerPersistedState,
-  ComposerPrompt,
-} from "../types"
+import type { ComposerAttachment, ComposerPersistedState, ComposerPrompt } from "../types"
 import { isAttachment, promptLength } from "../prompt-parts"
 
 type ComposerStateStore = [
@@ -18,12 +11,7 @@ type ComposerStateStore = [
 export type ComposerStateStoreInput = ComposerStateStore | Accessor<ComposerStateStore>
 
 // Plain text stands in for a mention where the item is only a name, such as an MCP server's.
-type Mention =
-  | ComposerFilePart
-  | ComposerAgentPart
-  | ComposerSkillPart
-  | ComposerSessionPart
-  | Extract<ComposerPrompt[number], { type: "text" }>
+type Mention = Exclude<ComposerPrompt[number], ComposerAttachment>
 
 export function createComposerEditorActions(input: ComposerStateStoreInput) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- this typed union explicitly accepts either a store tuple or an accessor

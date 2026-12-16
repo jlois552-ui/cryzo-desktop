@@ -224,6 +224,24 @@ impl Store {
         tx.commit()?;
         Ok(event)
     }
+    /// Deletes a session's messages from `message` on, which commits a rewind to that message.
+    pub fn desktop_truncate(&self, id: &str, message: &str) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        ready(&mut db, id)?;
+        let idx: i64 = db
+            .query_row(
+                "SELECT idx FROM desktop_message WHERE session_id=?1 AND id=?2",
+                params![id, message],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("message not found")?;
+        db.execute(
+            "DELETE FROM desktop_message WHERE session_id=?1 AND idx>=?2",
+            params![id, idx],
+        )?;
+        Ok(())
+    }
     pub fn desktop_append(&self, id: &str, kind: &str, mut data: Value) -> Result<Value> {
         let mut db = self.0.lock().unwrap();
         ready(&mut db, id)?;
@@ -450,6 +468,13 @@ fn project(state: &mut Value, event: &Value) -> Result<()> {
             state["messages"].as_array_mut().unwrap().push(message);
         }
         "session.inbox.cancelled"=>state["inbox"].as_array_mut().unwrap().retain(|item|item["id"]!=data["inboxID"]),
+        "session.revert.staged"=>state["info"]["revert"]=data["revert"].clone(),
+        "session.moved"=>{
+            let previous=json!({"location":state["info"]["location"].clone(),"projectID":state["info"]["projectID"].clone()});
+            state["info"]["location"]=data["location"].clone();state["info"]["projectID"]=data["projectID"].clone();
+            state["messages"].as_array_mut().unwrap().push(json!({"id":event["id"].as_str().unwrap().replacen("evt_","msg_",1),"type":"location-switched","location":data["location"],"projectID":data["projectID"],"previous":previous,"time":{"created":at}}));
+        }
+        "session.revert.cleared"|"session.revert.committed"=>{state["info"].as_object_mut().unwrap().remove("revert");},
         "session.execution.started"=>{state["status"]=json!("running");state["info"].as_object_mut().unwrap().remove("outcome");},
         "session.execution.succeeded"|"session.execution.failed"|"session.execution.interrupted"=>{
             let outcome=event["type"].as_str().unwrap().rsplit('.').next().unwrap();
@@ -517,6 +542,69 @@ mod tests {
             .desktop_append(id, "session.inbox.delivered", json!({"inboxID":inbox}))
             .unwrap();
     }
+    #[test]
+    fn a_conversation_moves_to_a_new_folder_and_notes_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        session(&store, "ses_1");
+        store
+            .desktop_append(
+                "ses_1",
+                "session.moved",
+                json!({"sessionID":"ses_1","location":{"directory":"/apps/dogs"},"projectID":"prj_dogs"}),
+            )
+            .unwrap();
+        let state = store.desktop_state("ses_1").unwrap();
+        assert_eq!(state["info"]["location"]["directory"], "/apps/dogs");
+        assert_eq!(state["info"]["projectID"], "prj_dogs");
+        let note = state["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(note["type"], "location-switched");
+        assert_eq!(note["previous"]["location"]["directory"], ".");
+    }
+
+    #[test]
+    fn a_committed_rewind_deletes_the_messages_from_its_boundary_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("test.sqlite")).unwrap();
+        session(&store, "ses_1");
+        for inbox in ["msg_a", "msg_b", "msg_c"] {
+            prompt(&store, "ses_1", inbox);
+        }
+        store
+            .desktop_append(
+                "ses_1",
+                "session.revert.staged",
+                json!({"sessionID":"ses_1","revert":{"messageID":"msg_b"}}),
+            )
+            .unwrap();
+        assert_eq!(
+            store.desktop_head("ses_1").unwrap()["info"]["revert"]["messageID"],
+            "msg_b"
+        );
+        store.desktop_truncate("ses_1", "msg_b").unwrap();
+        store
+            .desktop_append(
+                "ses_1",
+                "session.revert.committed",
+                json!({"sessionID":"ses_1"}),
+            )
+            .unwrap();
+        let state = store.desktop_state("ses_1").unwrap();
+        let ids: Vec<_> = state["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["id"].clone())
+            .collect();
+        assert_eq!(ids, vec![json!("msg_a")]);
+        assert!(state["info"]["revert"].is_null());
+    }
+
     fn reply(store: &Store, id: &str, message: &str, text: &str) {
         let data = |extra: Value| {
             let mut data = json!({"assistantMessageID":message});

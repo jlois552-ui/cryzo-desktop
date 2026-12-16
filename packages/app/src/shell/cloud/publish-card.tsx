@@ -9,102 +9,125 @@ import { useServerSDK } from "@/runtime/server/client"
 import { cloudRequest } from "./api"
 import { DialogPublish } from "./publish-dialog"
 
-/**
- * The card the agent's `publish` tool leaves in the chat. Like ChatGPT Sites, the agent publishes
- * a finished app privately, and the card is how the owner opens it, here or on their phone. When
- * others could see the change (a public app, or a publish that deletes live data), the agent only
- * checks the app, and going live is the user's click here, through the Publish dialog.
- */
 function PublishCard(props: ToolProps) {
-  const ready = () => readyApp(props.output)
-
   return (
-    <Show when={props.status === "completed" && ready()}>
-      {(app) => <Card directory={app().directory} slug={app().slug} url={app().url} />}
+    <Show when={props.status === "completed" && readyApp(props.output)}>
+      {(app) => <Card directory={app().directory} slug={app().slug} published={app().published} />}
     </Show>
   )
 }
 
-function Card(props: { directory: string; slug: string; url: string | null }) {
+function Card(props: { directory: string; slug: string; published: boolean }) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
   const dialog = useDialog()
-  const [state, setState] = createStore({ url: props.url, view: "", visibility: "" })
+  const [state, setState] = createStore({
+    name: props.slug,
+    visibility: "",
+    url: "",
+    view: "",
+    checking: true,
+    failed: false,
+    copy: "",
+  })
 
-  // The owner's link is made fresh when the card shows, so Open can open it within the click,
-  // which phones require. After the dialog closes the app may be live, or live at a new address.
-  const refresh = () =>
-    cloudRequest({
+  // The chat may outlive a change of address or audience. Only the live response can enable sharing.
+  const refresh = async () => {
+    setState({ checking: true, failed: false, url: "", view: "", visibility: "", copy: "" })
+    const data = await cloudRequest({
       url: sdk.url,
       password: sdk.http.password,
       platform,
       directory: props.directory,
       path: "app",
       fallback: language.t("cloud.error"),
+    }).catch(() => undefined)
+    if (!data) return setState({ checking: false, failed: true })
+    setState({
+      name: typeof data.name === "string" && data.name ? data.name : props.slug,
+      url: typeof data.url === "string" ? data.url : "",
+      view: typeof data.view === "string" ? data.view : "",
+      visibility: data.visibility === "public" || data.visibility === "private" ? data.visibility : "",
+      checking: false,
     })
-      .then((data) =>
-        setState({
-          url: typeof data.url === "string" ? data.url : null,
-          view: typeof data.view === "string" ? data.view : "",
-          visibility: typeof data.visibility === "string" ? data.visibility : "",
-        }),
-      )
-      .catch(() => undefined)
+  }
   void refresh()
-  const hidden = () => state.url && state.visibility === "private"
+
+  // `view` can grant owner access. It is for Open alone, never the clipboard or the visible address.
+  const publicLink = () => state.visibility === "public" && state.url
+  const openLink = () => publicLink() || (state.visibility === "private" && state.view)
+  const settings = () => dialog.show(() => <DialogPublish directory={props.directory} />, () => void refresh())
+  const copy = async () => {
+    const url = publicLink()
+    if (!url) return
+    await (platform.writeClipboardText?.(url) ?? navigator.clipboard.writeText(url)).then(
+      () => setState("copy", "copied"),
+      () => setState("copy", "failed"),
+    )
+  }
+  const audience = () => {
+    if (state.checking) return language.t("publish.card.checking")
+    if (publicLink()) return language.t("publish.card.everyone")
+    if (state.url && state.visibility === "private") return language.t("publish.card.owner")
+    if (state.failed || state.url || props.published) return language.t("publish.card.unknown")
+    return language.t("publish.card.title")
+  }
 
   return (
     <div
       data-component="publish-card"
-      class="flex flex-col gap-3 rounded-xl border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-base p-4 shadow-[var(--v2-elevation-raised)]"
+      class="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-v2-border-border-muted bg-v2-background-bg-base p-3"
     >
-      <div class="flex flex-col gap-1">
-        <p class="text-[14px] font-medium leading-[var(--line-height-base)] text-v2-text-text-base">
-          {hidden() ? language.t("publish.private") : state.url ? language.t("publish.live") : language.t("publish.card.title")}
-        </p>
-        <p class="text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted">
-          {hidden() ? language.t("publish.card.private.description") : language.t("publish.card.description")}
-        </p>
-      </div>
-      <p class="truncate font-mono text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-base">
-        {state.url ?? props.slug}
-      </p>
-      <div class="flex flex-wrap gap-2">
-        <Show when={hidden() && state.view}>
-          {(view) => (
-            <Button variant="contrast" size="large" onClick={() => platform.openExternal(view())}>
-              {language.t("publish.open")}
-            </Button>
-          )}
-        </Show>
-        <Button
-          variant={hidden() ? "neutral" : "contrast"}
-          size="large"
-          onClick={() => dialog.show(() => <DialogPublish directory={props.directory} />, () => void refresh())}
+      <div class="flex min-w-0 flex-1 basis-40 items-center gap-3">
+        <span
+          aria-hidden="true"
+          class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-v2-background-bg-subtle text-[16px] font-medium text-v2-text-text-base"
         >
-          {hidden() ? language.t("publish.card.settings") : state.url ? language.t("publish.card.update") : language.t("publish.action")}
-        </Button>
-        <Show when={!hidden() && state.url}>
+          {Array.from(state.name)[0]?.toUpperCase()}
+        </span>
+        <div class="min-w-0">
+          <p class="truncate text-[14px] font-medium leading-[var(--line-height-base)] text-v2-text-text-base" title={state.name}>
+            {state.name}
+          </p>
+          <p class="text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted" role="status">
+            {audience()}
+          </p>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <Show when={openLink()}>
           {(url) => (
-            <Button variant="neutral" size="large" onClick={() => platform.openExternal(state.view || url())}>
+            <Button variant="contrast" size="large" onClick={() => platform.openExternal(url())}>
               {language.t("publish.open")}
             </Button>
           )}
         </Show>
+        <Button variant={openLink() ? "neutral" : "contrast"} size="large" onClick={settings}>
+          {state.url || props.published ? language.t("publish.card.share") : language.t("publish.action")}
+        </Button>
+        <Show when={publicLink()}>
+          <Button variant="neutral" size="large" onClick={() => void copy()}>
+            {state.copy === "copied" ? language.t("common.copied") : language.t("publish.card.copy")}
+          </Button>
+        </Show>
       </div>
+      <Show when={state.copy === "failed"}>
+        <p role="alert" class="basis-full text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted">
+          {language.t("publish.card.copyFailed")}
+        </p>
+      </Show>
     </div>
   )
 }
 
-/** The tool's result as the engine wrote it, or nothing when it is neither published nor ready. */
 function readyApp(output: string | undefined) {
-  // The engine always returns a JSON object for a published or ready app; anything else is no card.
   const parsed: unknown = output?.startsWith("{") ? JSON.parse(output) : undefined
   if (!parsed || typeof parsed !== "object") return
-  const app = parsed as { ready?: unknown; published?: unknown; slug?: unknown; url?: unknown; directory?: unknown }
-  if ((app.ready !== true && app.published !== true) || typeof app.slug !== "string" || typeof app.directory !== "string") return
-  return { slug: app.slug, directory: app.directory, url: typeof app.url === "string" ? app.url : null }
+  const app = parsed as { ready?: unknown; published?: unknown; slug?: unknown; directory?: unknown }
+  if ((app.ready !== true && app.published !== true) || typeof app.slug !== "string" || typeof app.directory !== "string")
+    return
+  return { slug: app.slug, directory: app.directory, published: app.published === true }
 }
 
 ToolRegistry.register({ name: "publish", render: PublishCard })

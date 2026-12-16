@@ -353,8 +353,7 @@ export function createComposerEditor(input: {
     if (event.type === "popover.select") {
       if (!action) result.commands.forEach(execute)
 
-      // A command, or "Build an app" which takes the draft's text as its request, clears the draft.
-      if (action && (event.item.kind === "command" || event.item.kind === "app") && state.popover.type !== "command-menu") {
+      if (action && event.item.kind === "command" && state.popover.type !== "command-menu") {
         draft.setPrompt(draft.state.prompt.filter(isAttachment), 0)
       }
     }

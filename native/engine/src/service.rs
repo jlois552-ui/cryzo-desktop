@@ -35,6 +35,9 @@ pub struct Engine {
     pub(crate) forms: Mutex<HashMap<String, crate::native_sessions::PendingForm>>,
     /// Sessions whose user chose "Start building" in plan mode, so the next run builds.
     pub(crate) build_next: Mutex<std::collections::HashSet<String>>,
+    /// Conversations app_starter moved to a new app's folder, which carry on there once the run in
+    /// the old folder ends.
+    pub(crate) moved: Mutex<std::collections::HashSet<String>>,
     pub(crate) desktop_events: tokio::sync::broadcast::Sender<Value>,
     pub ptys: crate::pty::PtyManager,
     pub(crate) login_attempts: crate::free_tier::Attempts,
@@ -87,6 +90,7 @@ impl Engine {
             permissions: Mutex::new(HashMap::new()),
             forms: Mutex::new(HashMap::new()),
             build_next: Mutex::new(std::collections::HashSet::new()),
+            moved: Mutex::new(std::collections::HashSet::new()),
             desktop: std::sync::OnceLock::new(),
             desktop_apps: Mutex::new(std::collections::HashSet::new()),
             previews: crate::preview::Previews::default(),

@@ -96,8 +96,11 @@ function AppsScreen() {
     void refetchLive()
   }
 
-  const build = () =>
-    void import("./new-app-dialog").then(({ DialogNewApp }) => dialog.show(() => <DialogNewApp directory={anywhere()} />))
+  const build = () => {
+    const directory = global.ensureServerCtx(server.conn).sync.data.path.home || anywhere()
+    if (!directory) return setState("error", language.t("cloud.error"))
+    void tabs.newDraft({ server: server.key, directory }, language.t("command.app.prefill"))
+  }
 
   const edit = async (directory: string) => {
     await global.ensureServerCtx(server.conn).projects.add(directory)

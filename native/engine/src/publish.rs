@@ -33,6 +33,31 @@ pub struct Problem {
 const SKIPPED: [&str; 4] = ["node_modules", ".git", ".cryzo", ".wrangler"];
 const MAX_SCAN: u64 = 2 * 1024 * 1024;
 
+/// The folder the publish tool publishes: `path` inside the project when given, else the project.
+/// A home folder itself is never published, which would upload everything in it.
+pub fn folder(root: &Path, path: Option<&str>) -> Result<std::path::PathBuf> {
+    let folder = match path.map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => {
+            let relative = Path::new(path);
+            anyhow::ensure!(
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "path must be a folder inside this project, such as Documents/Cryzo/my-app"
+            );
+            root.join(relative)
+        }
+        None => root.to_path_buf(),
+    };
+    anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+    let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+    anyhow::ensure!(
+        home.is_none() || folder.canonicalize().ok() != home,
+        "This project is your home folder, which can't be published. Call publish again with path set to the app's folder, such as Documents/Cryzo/my-app."
+    );
+    Ok(folder)
+}
+
 /// Every problem in the folder that would be published.
 pub fn check(root: &Path) -> Result<Vec<Problem>> {
     // Source maps only matter where they would be served; a Worker build keeps its own for
@@ -41,9 +66,14 @@ pub fn check(root: &Path) -> Result<Vec<Problem>> {
     let mut problems = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
+        // A folder the system won't let us read (macOS's protected ones) holds nothing we publish.
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             if kind.is_symlink() || SKIPPED.contains(&name.as_str()) {
                 continue;
@@ -323,6 +353,7 @@ async fn app(RawQuery(query): RawQuery) -> ApiResult {
     };
     Ok(Json(json!({
         "app": is_app(&root),
+        "name": crate::starter::title(&root),
         "built": output(&root).is_ok(),
         "slug": slug,
         "url": app.as_ref().map(|app| app["url"].clone()),
@@ -930,6 +961,22 @@ fn secret(text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishing_names_a_folder_inside_the_project_and_never_the_home_folder() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(project.path().join("apps").join("site")).unwrap();
+        assert_eq!(
+            folder(project.path(), Some("apps/site")).unwrap(),
+            project.path().join("apps/site")
+        );
+        assert_eq!(folder(project.path(), None).unwrap(), project.path());
+        assert!(folder(project.path(), Some("../elsewhere")).is_err());
+        assert!(folder(project.path(), Some("missing")).is_err());
+        if let Some(home) = std::env::home_dir() {
+            assert!(folder(&home, None).is_err());
+        }
+    }
 
     #[test]
     fn a_full_plan_leaves_a_card_to_unpublish_from() {

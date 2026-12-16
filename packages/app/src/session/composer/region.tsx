@@ -569,7 +569,13 @@ export function ActiveSessionComposerRegion(props: {
               <SessionTodoPill todos={todos()} />
             </Show>
             <Show when={props.session.data.info()?.location.directory}>
-              {(directory) => <SessionPublishPill directory={directory()} idle={!props.session.data.working()} />}
+              {(directory) => (
+                <SessionPublishPill
+                  directory={directory()}
+                  sessionID={props.session.data.info()?.id}
+                  idle={!props.session.data.working()}
+                />
+              )}
             </Show>
             <SessionPluginPills session={props.view()} screen={props.screen} alignment={alignment} />
           </SessionComposerLane>

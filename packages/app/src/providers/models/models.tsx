@@ -16,8 +16,20 @@ function modelKey(model: ModelKey) {
   return `${model.providerID}:${model.modelID}`
 }
 
+// Cryzo's free-tier models come without a price; its plan models (Claude, GPT, Gemini, Kimi) carry one.
 export const isFreeModel = (model: { provider: { id: string }; cost?: { input: number } }) =>
-  model.provider.id === "cryzo" || (model.provider.id === "opencode" && (!model.cost || model.cost.input === 0))
+  (model.provider.id === "cryzo" || model.provider.id === "opencode") && (!model.cost || model.cost.input === 0)
+
+/** A Cryzo model that needs a Cryzo plan. */
+export const needsPlan = (model: { provider: { id: string }; cost?: { input: number } }) =>
+  model.provider.id === "cryzo" && !isFreeModel(model)
+
+/**
+ * Whether the picker tags a model "Free". Of Cryzo's own, only the OpenRouter free models (`:free`)
+ * are; DeepSeek and Qwen count toward the free allowance and then spend credits, so they stay plain.
+ */
+export const freeTag = (model: { id: string; provider: { id: string }; cost?: { input: number } }) =>
+  model.provider.id === "cryzo" ? model.id.endsWith(":free") : isFreeModel(model)
 
 // The newest release of each family per provider. A free model shares its family and release date with its paid twin,
 // so the two are grouped apart. A tie keeps the first model listed.

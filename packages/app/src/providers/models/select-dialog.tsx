@@ -14,7 +14,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
-import { isFreeModel } from "@/providers/models/models"
+import { freeTag, needsPlan } from "@/providers/models/models"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { popularProviders } from "@/providers/catalog/providers"
 import { Button } from "@opencode/ui/button"
@@ -188,12 +188,15 @@ const ModelList: Component<{
                     placement="right-start"
                     gutter={12}
                     openDelay={0}
-                    value={<ModelTooltip model={item} latest={item.latest} free={isFreeModel(item)} v2 />}
+                    value={<ModelTooltip model={item} latest={item.latest} free={freeTag(item)} v2 />}
                   >
                     <span class="min-w-0 truncate">{item.name}</span>
                   </Tooltip>
-                  <Show when={isFreeModel(item)}>
+                  <Show when={freeTag(item)}>
                     <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
+                  </Show>
+                  <Show when={needsPlan(item)}>
+                    <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
                   </Show>
                   <Show when={item.latest}>
                     <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
@@ -817,8 +820,11 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             <span class="min-w-0 shrink-[999] truncate text-v2-text-text-faint">{labels.name(item().provider)}</span>
           </Show>
         </span>
-        <Show when={isFreeModel(item())}>
+        <Show when={freeTag(item())}>
           <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
+        </Show>
+        <Show when={needsPlan(item())}>
+          <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
         </Show>
         <Show when={item().latest}>
           <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>

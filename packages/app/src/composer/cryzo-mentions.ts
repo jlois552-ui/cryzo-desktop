@@ -15,7 +15,7 @@ export function createCryzoMentions(input: {
   url: () => string
   password: () => string | undefined
   directory: () => string
-  platform: Platform
+  platform: Pick<Platform, "fetch">
   text: { build: string; app: string; server: string }
 }) {
   const [state, setState] = createStore({ apps: [] as LocalApp[], servers: [] as Server[] })
@@ -41,7 +41,13 @@ export function createCryzoMentions(input: {
   }
 
   const items = (): ComposerSuggestion[] => [
-    { id: "app:new", kind: "app", label: "@App", description: input.text.build },
+    {
+      id: "app:new",
+      kind: "app",
+      label: "@App",
+      description: input.text.build,
+      mention: { type: "app", content: "@App", start: 0, end: 4 },
+    },
     ...state.apps
       .filter((app) => app.directory !== input.directory())
       .map((app) => ({
@@ -72,15 +78,4 @@ export function createCryzoMentions(input: {
   ]
 
   return { items, refresh }
-}
-
-/** The draft's own words with the typed `@…` that opened the menu taken out. */
-export function requestText(text: string) {
-  const typed = [...text.matchAll(/(^|\s)@[^\s@]*/g)].at(-1)
-  if (typed?.index === undefined) return text.trim()
-  const start = typed.index + typed[1]!.length
-  return (text.slice(0, start) + text.slice(typed.index + typed[0].length))
-    .replace(/ {2,}/g, " ")
-    .replace(/[ \t]+\n/g, "\n")
-    .trim()
 }

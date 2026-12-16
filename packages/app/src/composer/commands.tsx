@@ -10,6 +10,9 @@ import { createSessionOwnership } from "@/session/session-ownership"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData } from "@/runtime/server/current"
 import { usePlanMode } from "./plan-chip"
+import { useComposerState } from "./persistence"
+import { createComposerEditorActions } from "./editor/actions"
+import { promptLength } from "./prompt-parts"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -29,6 +32,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const data = useData()
   const sessionOwnership = createSessionOwnership(sessionKey)
   const plan = usePlanMode()
+  const composer = useComposerState()
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
@@ -66,11 +70,11 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     ))
   }
 
-  // ChatGPT's @Sites, as a slash command (in this composer `@` attaches context and `/` runs actions):
-  // a new project from the app starter, with a session ready to build what the user describes.
-  const buildApp = async () => {
-    const { DialogNewApp } = await import("@/shell/cloud/new-app-dialog")
-    void dialog.show(() => <DialogNewApp directory={workspace().directory} />)
+  // Start a sentence in an empty draft, or keep the existing idea and mark it with @App.
+  const buildApp = () => {
+    const draft = createComposerEditorActions(composer.capture().store)
+    if (!promptLength(draft.state.prompt)) return draft.setText(language.t("command.app.prefill"))
+    draft.addMention({ type: "app", content: "@App", start: 0, end: 4 }, { start: 0, end: 0 })
   }
 
   command.register("composer", () => [
@@ -86,7 +90,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       title: language.t("command.app.build"),
       description: language.t("command.app.build.description"),
       slash: "app",
-      onSelect: () => void buildApp(),
+      onSelect: buildApp,
     }),
     modelCommand({
       id: "model.choose",

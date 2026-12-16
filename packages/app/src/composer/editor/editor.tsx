@@ -579,7 +579,7 @@ function parseComposerEditor(editor: HTMLDivElement) {
     const content = element.textContent ?? ""
     const original = mentionParts.get(element)
 
-    if (original?.type === "session") {
+    if (original?.type === "session" || original?.type === "app") {
       parts.push({ ...original, content, start: position, end: position + content.length })
       position += content.length
 

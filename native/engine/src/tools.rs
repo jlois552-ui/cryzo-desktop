@@ -68,14 +68,18 @@ pub enum Operation {
     PageScreenshot {},
     /// Checks the app and publishes it privately, so only its owner can open it. An app that is
     /// public, or a publish that would delete live data, gets a Publish card for the user's click
-    /// instead, so nothing others can see changes without them.
-    Publish {},
+    /// instead, so nothing others can see changes without them. `path` is the app's folder inside
+    /// the project, when the app isn't the project folder itself.
+    Publish {
+        path: Option<String>,
+    },
     /// The custom domains of the user's published apps and whether each works yet.
     AppDomains {
         app: Option<String>,
     },
-    /// Writes the Cryzo app starter into an empty project folder, so an app asked for in a plain
-    /// chat is built and published the same way as one started with @App.
+    /// Starts a new app from the Cryzo app starter, so an app asked for in a plain chat is built and
+    /// published the same way as one started with @App: here when the project folder is empty,
+    /// otherwise in a new folder of the user's Cryzo Apps that the conversation moves to.
     AppStarter {
         name: String,
     },
@@ -526,7 +530,7 @@ impl Workspace {
             | Operation::PageScreenshot {} => {
                 anyhow::bail!("preview tools run in the session runner")
             }
-            Operation::AppStarter { name } => {
+            Operation::AppStarter { name, .. } => {
                 crate::starter::start_here(&self.0, name)?;
                 // Hand the agent a folder that is ready to run, so its first command doesn't race
                 // the install (and hit the shell's time limit running its own).
@@ -536,7 +540,7 @@ impl Workspace {
                     json!({"next":"The Cryzo app starter is in this folder: a React site, a Worker API, a D1 database and sign-in. Read AGENTS.md, build what the user asked for on it, check it with preview, then build and publish."}),
                 )
             }
-            Operation::Publish {} | Operation::AppDomains { .. } => {
+            Operation::Publish { .. } | Operation::AppDomains { .. } => {
                 anyhow::bail!("publishing tools run in the session runner")
             }
             Operation::Mcp { .. } => anyhow::bail!("MCP tools run in the session runner"),

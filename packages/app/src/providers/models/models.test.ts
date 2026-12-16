@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { isFreeModel, latestModels, uniqueModels } from "./models"
+import { freeTag, isFreeModel, latestModels, needsPlan, uniqueModels } from "./models"
 
 const model = (provider: string, id: string, release_date: string, family?: string) => ({
   id,
@@ -59,4 +59,16 @@ test("Cryzo Free is free to the user without classifying personal NVIDIA keys as
   expect(isFreeModel({ provider: { id: "cryzo" }, cost: { input: 0 } })).toBe(true)
   expect(isFreeModel({ provider: { id: "nvidia" }, cost: { input: 0 } })).toBe(false)
   expect(isFreeModel({ provider: { id: "openrouter" } })).toBe(false)
+})
+
+test("Cryzo tags plan models Plan and OpenRouter's free models Free, and leaves DeepSeek and Qwen plain", () => {
+  const plan = { id: "anthropic/claude-opus-5.5", provider: { id: "cryzo" }, cost: { input: 5 } }
+  const allowance = { id: "deepseek/deepseek-v4.1-flash-1214", provider: { id: "cryzo" } }
+  const openrouter = { id: "nvidia/nemotron-3-ultra-550b-a55b:free", provider: { id: "cryzo" } }
+  expect(needsPlan(plan)).toBe(true)
+  expect(needsPlan(allowance)).toBe(false)
+  expect(freeTag(allowance)).toBe(false)
+  expect(freeTag(openrouter)).toBe(true)
+  expect(freeTag(plan)).toBe(false)
+  expect(freeTag({ id: "x", provider: { id: "opencode" }, cost: { input: 0 } })).toBe(true)
 })

@@ -58,5 +58,5 @@ export type ComposerSuggestion = {
   keybind?: string[]
   recent?: boolean
   history?: ComposerHistoryEntry
-  mention?: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart
+  mention?: Exclude<ComposerPrompt[number], ComposerAttachment | { type: "text" }>
 }

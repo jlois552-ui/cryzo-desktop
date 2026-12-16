@@ -44,9 +44,11 @@ export function createActiveComposerAdapter(input: {
       admitted: (messageID) => data.session.input.has(id, messageID) || !!data.session.message.get(id, messageID),
       background: input.background,
     }),
+    // Stop means stop, as in ChatGPT: messages queued during the run stay queued until the user sends them,
+    // rather than starting the next run the moment this one ends.
     interrupt: () =>
       server.api.session
-        .interrupt({ sessionID: id, resume: true })
+        .interrupt({ sessionID: id })
         .then(() => undefined)
         // A Stop that didn't reach the computer must say so; otherwise it looks like it worked.
         .catch((error: unknown) => {

@@ -85,14 +85,7 @@ fn list(folder: &Path) -> Vec<Value> {
             let modified = std::fs::metadata(&path)
                 .and_then(|meta| meta.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            let title = std::fs::read_to_string(path.join("index.html"))
-                .ok()
-                .and_then(|html| {
-                    let start = html.find("<title>")? + "<title>".len();
-                    let end = start + html[start..].find("</title>")?;
-                    Some(unescape(html[start..end].trim()))
-                })
-                .filter(|title| !title.is_empty());
+            let title = title(&path);
             let folder = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -108,6 +101,17 @@ fn list(folder: &Path) -> Vec<Value> {
         .collect();
     apps.sort_by_key(|app| std::cmp::Reverse(app.0));
     apps.into_iter().map(|(_, app)| app).collect()
+}
+
+pub(crate) fn title(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path.join("index.html"))
+        .ok()
+        .and_then(|html| {
+            let start = html.find("<title>")? + "<title>".len();
+            let end = start + html[start..].find("</title>")?;
+            Some(unescape(html[start..end].trim()))
+        })
+        .filter(|title| !title.is_empty())
 }
 
 fn unescape(text: &str) -> String {
@@ -164,7 +168,7 @@ pub async fn installed(directory: &Path) {
 }
 
 /// `Documents/Cryzo Apps`, or `Cryzo Apps` in the home folder when there is no Documents folder.
-fn apps_folder() -> Result<PathBuf> {
+pub(crate) fn apps_folder() -> Result<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .context("no home folder")?;
@@ -190,6 +194,15 @@ pub fn create(parent: &Path, name: &str) -> Result<PathBuf> {
         .context("too many apps with this name")?;
     write(&directory, name)?;
     Ok(directory)
+}
+
+/// Whether a folder is empty enough to take the starter: nothing in it but hidden files like `.git`.
+pub fn empty(directory: &Path) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|entries| {
+        !entries
+            .flatten()
+            .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+    })
 }
 
 /// Writes the starter into the folder an agent is already working in, for an app asked for in a

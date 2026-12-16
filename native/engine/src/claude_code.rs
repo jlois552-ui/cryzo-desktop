@@ -330,7 +330,7 @@ pub(crate) struct Turn<'a> {
     pub system: String,
     pub tools: Value,
     pub prompt: Vec<Value>,
-    pub workspace: &'a Workspace,
+    pub workspace: &'a mut Workspace,
     pub cancel: CancellationToken,
 }
 
@@ -793,7 +793,7 @@ impl<'a> Steps<'a> {
         &mut self,
         name: &str,
         arguments: &Value,
-        workspace: &Workspace,
+        workspace: &mut Workspace,
         cancel: &CancellationToken,
     ) -> std::result::Result<Value, String> {
         let qualified = format!("mcp__{SERVER}__{name}");

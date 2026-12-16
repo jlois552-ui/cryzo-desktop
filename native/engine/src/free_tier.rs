@@ -121,6 +121,12 @@ pub fn configure(catalog: &mut Catalog) {
         .cloned()
         .map(|mut model| {
             model.details["family"] = json!(model.id);
+            // Free-tier models cost the user nothing, so they carry no price; plan models keep
+            // theirs, which is what the picker reads to tag them. Nor does a name say "(free)".
+            if MODELS.contains(&model.id.as_str()) {
+                model.details["cost"] = Value::Null;
+            }
+            model.name = model.name.trim_end_matches(" (free)").to_owned();
             // The gateway serves only chat completions; OpenRouter's entries also list the
             // responses and messages APIs, which the engine would otherwise prefer.
             model.apis.retain(|api| api.protocol == "chat-completions");

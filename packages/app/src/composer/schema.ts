@@ -127,6 +127,7 @@ export type PathAttachmentPart = typeof PathAttachmentPart.Type
 
 export const ContentPart = Schema.Union([
   TextPart,
+  Persistence.struct({ type: Schema.Literal("app"), ...PartBase }),
   FileAttachmentPart,
   AgentPart,
   SkillPart,

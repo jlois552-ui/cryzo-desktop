@@ -1,4 +1,4 @@
-import { createResource, Show } from "solid-js"
+import { createResource, createSignal, onCleanup, Show } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -8,13 +8,22 @@ import { DialogPublish } from "@/shell/cloud/publish-dialog"
 
 /**
  * Publish, above the composer, for a project that is a Cryzo app with its own database and
- * sign-in. It checks again each time the agent stops, since a build may have just finished.
+ * sign-in, or once the agent has shown a site in the browser pane. It checks again each time the
+ * agent stops, since a build may have just finished. One click publishes without waiting for the
+ * model to decide to, as ChatGPT puts Publish on its site preview.
  */
-export function SessionPublishPill(props: { directory: string; idle: boolean }) {
+export function SessionPublishPill(props: { directory: string; sessionID?: string; idle: boolean }) {
   const sdk = useServerSDK()
   const platform = usePlatform()
   const language = useLanguage()
   const dialog = useDialog()
+
+  // A site the agent previewed in this session can be published even when the project isn't an app.
+  const [previewed, setPreviewed] = createSignal(false)
+  const stopWatching = platform.browserPane?.onPreview((preview) => {
+    if (preview.session === props.sessionID) setPreviewed(true)
+  })
+  onCleanup(() => stopWatching?.())
 
   const [app, { refetch }] = createResource(
     () => (props.idle ? props.directory : undefined),
@@ -39,7 +48,18 @@ export function SessionPublishPill(props: { directory: string; idle: boolean }) 
   const current = () => {
     const loaded = app.state === "ready" || app.state === "refreshing"
     const value = loaded ? app.latest : undefined
-    return value?.directory === props.directory && value.app ? value : undefined
+    return value?.directory === props.directory && (value.app || previewed()) ? value : undefined
+  }
+
+  // A project that isn't an app, such as a home folder with a site in it, asks which folder to publish.
+  const publish = async (app: boolean) => {
+    const picked =
+      app || platform.platform !== "desktop"
+        ? props.directory
+        : await platform.openDirectoryPickerDialog({ title: language.t("publish.pick") })
+    const directory = Array.isArray(picked) ? picked[0] : picked
+    if (!directory) return
+    dialog.show(() => <DialogPublish directory={directory} />, () => void refetch())
   }
 
   return (
@@ -49,7 +69,7 @@ export function SessionPublishPill(props: { directory: string; idle: boolean }) 
           type="button"
           data-component="session-publish-pill"
           class="pointer-events-auto flex h-7 min-w-0 shrink items-center gap-2 rounded-[12px] border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-base px-2.5 text-[13px] font-[440] leading-text-compact tracking-[-0.04px] whitespace-nowrap text-v2-text-text-base shadow-[var(--v2-elevation-raised)] hover:bg-v2-background-bg-subtle"
-          onClick={() => dialog.show(() => <DialogPublish directory={props.directory} />, () => void refetch())}
+          onClick={() => void publish(info().app)}
         >
           <Show when={info().url}>
             <span class="size-1.5 shrink-0 rounded-full bg-v2-state-fg-success" aria-hidden="true" />

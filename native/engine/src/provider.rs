@@ -2,13 +2,133 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::sync::{OnceCell, mpsc};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 /// How long a streaming model may send nothing before the step is stopped as stalled. Reasoning
 /// models stream their thinking as they go, so a healthy stream is never quiet this long.
-const STALL: std::time::Duration = std::time::Duration::from_secs(150);
+const STALL: Duration = Duration::from_secs(150);
+
+// Pool connections across model steps. Credentials belong to individual requests.
+static CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
+
+async fn send_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    cancel: &CancellationToken,
+) -> Result<reqwest::Response> {
+    // Fast DNS/socket failures previously exhausted all attempts in 2.5 seconds. Allow a
+    // short interruption to clear, without stacking six full connect timeouts on a slow link.
+    let start = tokio::time::Instant::now();
+    let mut delays = [500, 2_000, 5_000, 10_000, 15_000]
+        .into_iter()
+        .map(Duration::from_millis);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let attempt = request
+            .try_clone()
+            .context("could not prepare provider request")?;
+        let error = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("generation interrupted"),
+            result = client.execute(attempt) => match result {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            },
+        };
+        // Only retry connection setup. After sending a POST the provider may already
+        // be generating a billable response, even if we never received its headers.
+        if !error.is_connect() {
+            if error.is_timeout() {
+                bail!("Timed out waiting for the provider to respond. Try again.");
+            }
+            bail!("The provider connection ended before a response arrived. Try again.");
+        }
+        let (reason, retry) = connection_failure(&error);
+        let elapsed = start.elapsed();
+        let Some(delay) = delays
+            .next()
+            .filter(|delay| retry && elapsed + *delay <= Duration::from_secs(40))
+        else {
+            bail!(
+                "{reason} (attempts: {attempts}, elapsed: {}s).",
+                elapsed.as_secs()
+            );
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => bail!("generation interrupted"),
+            _ = tokio::time::sleep(delay) => {}
+        }
+    }
+}
+
+/// Do not echo the error chain: it can contain a private endpoint or proxy details.
+/// Hyper labels DNS failures separately from socket errors, even on Windows where the
+/// underlying resolver error is localized. Unknown connector errors remain retryable.
+fn connection_failure(error: &reqwest::Error) -> (&'static str, bool) {
+    use std::error::Error;
+    use std::io::ErrorKind;
+    if error.is_timeout() {
+        return ("The provider connection timed out", true);
+    }
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                ErrorKind::ConnectionRefused => {
+                    return ("The provider connection was refused", true);
+                }
+                ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::UnexpectedEof => {
+                    return ("The connection dropped during provider setup", true);
+                }
+                ErrorKind::NetworkUnreachable
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkDown => {
+                    return ("The desktop cannot reach the provider network", true);
+                }
+                ErrorKind::PermissionDenied => {
+                    return (
+                        "The desktop denied the connection. Check firewall or proxy settings",
+                        false,
+                    );
+                }
+                ErrorKind::AddrNotAvailable => {
+                    return (
+                        "The desktop has no available network address for this connection",
+                        true,
+                    );
+                }
+                ErrorKind::OutOfMemory => {
+                    return ("The desktop ran out of resources while connecting", true);
+                }
+                _ => {}
+            }
+        }
+        let detail = cause.to_string();
+        if detail == "dns error" {
+            return (
+                "DNS lookup failed on the desktop. Check its network or DNS settings",
+                true,
+            );
+        }
+        if detail.contains("invalid peer certificate") {
+            return (
+                "TLS certificate verification failed. Check the desktop clock and network settings",
+                false,
+            );
+        }
+        source = cause.source();
+    }
+    (
+        "Could not establish a connection to the provider from the desktop",
+        true,
+    )
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Message {
@@ -143,11 +263,15 @@ pub async fn completion_events(
     if protocol == "generate-content" {
         url.set_query(Some("alt=sse"));
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(std::time::Duration::from_secs(20))
-        .timeout(std::time::Duration::from_secs(600))
-        .build()?;
+    let client = CLIENT
+        .get_or_try_init(|| async {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(600))
+                .build()
+        })
+        .await?;
     let mut builder = client.post(url);
     builder = match protocol.as_str() {
         "messages" => builder
@@ -166,10 +290,11 @@ pub async fn completion_events(
             builder = builder.header(name, value);
         }
     }
-    let response = tokio::select! {
-        _ = cancel.cancelled() => bail!("generation interrupted"),
-        response = builder.json(&request).send() => response.map_err(|_|anyhow::anyhow!("could not connect to provider"))?,
-    };
+    let request = builder
+        .json(&request)
+        .build()
+        .map_err(|_| anyhow::anyhow!("Invalid provider request. Check your provider settings."))?;
+    let response = send_request(client, request, &cancel).await?;
     // Do not include arbitrary provider bodies: some services echo credentials in diagnostics.
     if !response.status().is_success() {
         let status = response.status();
@@ -387,6 +512,9 @@ fn gateway_refusal(message: &str) -> Option<String> {
             "You've used today's 5 Cryzo Free messages. More arrive at 00:00 UTC. {ELSEWHERE}"
         ));
     }
+    if message.starts_with("You're out of Cryzo credits") {
+        return Some("You're out of Cryzo credits. Add more or upgrade in Plan & billing, or pick DeepSeek or Qwen to keep going.".to_owned());
+    }
     if message.starts_with("paid models need a Cryzo plan") {
         return Some("Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick DeepSeek or Qwen to keep going for free, or choose a plan in Settings → Plan & billing.".to_owned());
     }
@@ -418,6 +546,118 @@ fn gateway_refusal(message: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Resolver {
+        attempts: AtomicUsize,
+        failures: usize,
+        address: std::net::SocketAddr,
+    }
+
+    impl reqwest::dns::Resolve for Resolver {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let failed = self.attempts.fetch_add(1, Ordering::SeqCst) < self.failures;
+            let address = self.address;
+            Box::pin(async move {
+                if failed {
+                    return Err(std::io::Error::other("private resolver detail").into());
+                }
+                Ok(Box::new(std::iter::once(address)) as reqwest::dns::Addrs)
+            })
+        }
+    }
+
+    fn fixture(
+        address: std::net::SocketAddr,
+        failures: usize,
+    ) -> (Arc<Resolver>, reqwest::Client, reqwest::Request) {
+        let resolver = Arc::new(Resolver {
+            address,
+            failures,
+            attempts: AtomicUsize::new(0),
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(resolver.clone())
+            .build()
+            .unwrap();
+        let request = client
+            .post("http://fixture.invalid/responses")
+            .bearer_auth("fixture-secret")
+            .json(&json!({"model":"test"}))
+            .build()
+            .unwrap();
+        (resolver, client, request)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_connection_failure_recovers_with_the_original_post() {
+        use axum::{Json, Router, http::HeaderMap, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (resolver, client, request) = fixture(listener.local_addr().unwrap(), 4);
+        let app = Router::new().route(
+            "/responses",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers["authorization"], "Bearer fixture-secret");
+                assert_eq!(body["model"], "test");
+                "ok"
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let response = send_request(&client, request, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "ok");
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 5);
+        server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_failures_are_bounded_and_redacted() {
+        let (resolver, client, request) = fixture("127.0.0.1:1".parse().unwrap(), usize::MAX);
+        let error = send_request(&client, request, &CancellationToken::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 6);
+        assert!(error.contains("DNS lookup failed"), "{error}");
+        assert!(error.contains("attempts: 6"));
+        assert!(!error.contains("fixture") && !error.contains("private"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_interrupts_the_retry_delay() {
+        let (resolver, client, request) = fixture("127.0.0.1:1".parse().unwrap(), usize::MAX);
+        let cancel = CancellationToken::new();
+        let (result, ()) = tokio::join!(send_request(&client, request, &cancel), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel.cancel();
+        });
+        assert_eq!(result.unwrap_err().to_string(), "generation interrupted");
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_post_received_before_disconnect_is_never_replayed() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (resolver, client, request) = fixture(listener.local_addr().unwrap(), 0);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut start = [0; 4];
+            socket.read_exact(&mut start).await.unwrap();
+            assert_eq!(&start, b"POST");
+        });
+        let error = send_request(&client, request, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(error.to_string().contains("before a response"));
+        assert_eq!(resolver.attempts.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn the_monthly_free_limit_says_what_to_do_instead_of_http_429() {

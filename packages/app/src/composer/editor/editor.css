@@ -2,6 +2,7 @@
   content: "\200B";
 }
 
+[data-component="composer-editor"] [data-mention="app"],
 [data-component="composer-editor"] [data-mention="session"] {
   border-radius: 4px;
   padding-inline: 4px;

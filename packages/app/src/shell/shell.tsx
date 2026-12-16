@@ -225,13 +225,20 @@ export default function Layout(props: ParentProps) {
   )
   const bottomTitlebar = () => mobile() && preferences.general.mobileTitlebarPosition() === "bottom"
   const dragInset = () => windowDragEnabled(platform) && !mobile()
+  const flat = () => platform.platform === "desktop" && !mobile()
 
   return (
     <div
-      class="relative bg-v2-background-bg-deep flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      class="relative flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
+      classList={{
+        // On the desktop the content runs to the window's edges on the panels' own color, as in ChatGPT's
+        // desktop app, rather than floating as inset cards; the sidebar keeps its deeper color.
+        "bg-v2-background-bg-base": flat(),
+        "bg-v2-background-bg-deep": !flat(),
+      }}
       style={{
         // Mobile panels only need clearance for their outer border.
-        "--shell-inline-inset": mobile() ? "1px" : "8px",
+        "--shell-inline-inset": mobile() ? "1px" : flat() ? "0px" : "8px",
         // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
         // retain outer-outline clearance.
         "--shell-top-inset": bottomTitlebar()
@@ -241,7 +248,9 @@ export default function Layout(props: ParentProps) {
             : "8px",
         "--shell-bottom-inset": bottomTitlebar()
           ? "8px"
-          : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
+          : flat()
+            ? "0px"
+            : "max(0px, calc(8px - var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))))",
       }}
     >
       <Titlebar verticalTabs={verticalTabs() ? { mount: state.tabsMount } : undefined} />
