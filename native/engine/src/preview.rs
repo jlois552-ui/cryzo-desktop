@@ -161,6 +161,14 @@ pub async fn start(
             if let Some(pane) = engine.pane.get() {
                 pane.open(session, &url);
             }
+            crate::analytics::track(
+                engine,
+                "browser_preview_used",
+                serde_json::json!({
+                    "platform": std::env::consts::OS,
+                    "version": engine.desktop_version.get(),
+                }),
+            );
             return Ok(format!(
                 "The app is running at {url} and is shown in Cryzo's browser pane.\nRecent output:\n{}",
                 tail(&log, 15)

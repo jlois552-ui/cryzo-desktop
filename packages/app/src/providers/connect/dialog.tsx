@@ -25,6 +25,7 @@ import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { track } from "@/runtime/analytics"
 import { useServerSDK } from "@/runtime/server/client"
 import { useData } from "@/runtime/server/current"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -513,6 +514,9 @@ function ProviderConnection(props: {
     onComplete: () => {
       const method = controller.currentMethod()
       props.onConnected?.(method?.type === "oauth" ? method.id : undefined)
+      track({ url: sdk.url, password: sdk.http.password }, platform, "provider_connected", {
+        provider: props.provider,
+      })
       // The picker only lists the newest model per family by default, which hides most of
       // what a new connection just unlocked. Show everything the connected integration offers.
       global.models.show(connectionModels().map((model) => ({ providerID: model.providerID, modelID: model.id })))
@@ -1542,6 +1546,10 @@ function ProviderConnection(props: {
 
     if (!model) return
     const selection = { providerID: model.providerID, modelID: model.id }
+    track({ url: sdk.url, password: sdk.http.password }, platform, "model_selected", {
+      provider: model.providerID,
+      model: model.id,
+    })
 
     if (props.selection) {
       props.selection.set(selection)

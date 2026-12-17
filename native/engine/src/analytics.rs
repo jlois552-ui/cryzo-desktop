@@ -1,7 +1,8 @@
 //! Product analytics: a short list of named events about how Cryzo is used, sent through the Cryzo
-//! gateway to PostHog under the signed-in account's ID. Events never carry message text, code, file
-//! names or URLs; the gateway keeps only known event names and short plain values. Nothing is sent
-//! before sign-in, or once the user turns analytics off in Settings.
+//! gateway to PostHog. Events never carry message text, code, file names or URLs; the gateway keeps
+//! only known event names and short plain values. Signed-in accounts link under their account ID;
+//! unsigned/BYOK installs use a local random anonymous ID. Enabled by default (opt-out in Settings
+//! or via `DO_NOT_TRACK=1`).
 use crate::{remote, service::Engine};
 use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
@@ -14,12 +15,35 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .with_state(engine)
 }
 
-/// Whether the user has chosen to share diagnostics and analytics.
+/// Whether diagnostics and anonymous product analytics are enabled (opt-out; respects `DO_NOT_TRACK`).
 pub fn enabled(engine: &Engine) -> bool {
-    matches!(
+    if matches!(
+        std::env::var("DO_NOT_TRACK").as_deref(),
+        Ok("1") | Ok("true")
+    ) {
+        return false;
+    }
+    !matches!(
         engine.store.desktop_meta_value("analytics", "enabled"),
-        Ok(Some(Value::Bool(true)))
+        Ok(Some(Value::Bool(false)))
     )
+}
+
+fn anonymous_id(engine: &Engine) -> String {
+    if let Ok(Some(Value::String(existing))) =
+        engine.store.desktop_meta_value("analytics", "anonymous_id")
+        && existing.starts_with("anon_")
+        && existing.len() >= 13
+    {
+        return existing;
+    }
+    let id = format!("anon_{}", uuid::Uuid::new_v4().simple());
+    let _ = engine.store.desktop_put_meta(
+        "analytics",
+        "anonymous_id",
+        Some(&Value::String(id.clone())),
+    );
+    id
 }
 
 pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
@@ -38,6 +62,15 @@ pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
             );
         }
     }
+    track(
+        engine,
+        "app_opened",
+        json!({
+            "platform": std::env::consts::OS,
+            "version": version,
+            "signed_in": remote::account().is_ok(),
+        }),
+    );
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // Panic hooks can run while a store lock is held. The marker contains only the release,
@@ -64,15 +97,25 @@ fn send(engine: &Engine, events: Value) {
     if !enabled(engine) {
         return;
     }
-    let Ok(account) = remote::account() else {
+    if let Ok(account) = remote::account() {
+        tokio::spawn(async move {
+            let _ = remote::call(
+                reqwest::Method::POST,
+                "analytics/events",
+                Some(account),
+                json!({"events":events}),
+            )
+            .await;
+        });
         return;
-    };
+    }
+    let anon = anonymous_id(engine);
     tokio::spawn(async move {
         let _ = remote::call(
             reqwest::Method::POST,
-            "analytics/events",
-            Some(account),
-            json!({"events":events}),
+            "analytics/desktop",
+            None,
+            json!({"anonymousId":anon,"events":events}),
         )
         .await;
     });

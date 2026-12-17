@@ -1,8 +1,9 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
-import { createResource, For, onCleanup, Show, type JSX } from "solid-js"
+import { createResource, For, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useCryzoAccountActions } from "@/providers/cryzo-account"
+import { track } from "@/runtime/analytics"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { authTokenFromCredentials } from "@/runtime/server/api"
@@ -34,6 +35,10 @@ export function CryzoPlan() {
   const platform = usePlatform()
   const language = useLanguage()
   const [state, setState] = createStore({ busy: false, code: "" })
+
+  onMount(() => {
+    track({ url: sdk.url, password: sdk.http.password }, platform, "plan_viewed")
+  })
 
   const request = async (path: string, body?: unknown) => {
     const password = sdk.http.password
