@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { initializeNativeDesktop } from "./native"
 
 let reported = false
@@ -26,6 +27,43 @@ function showStartupFallback() {
   card.append(title, button)
   root.append(card)
 }
+
+function showUpdateBanner(version: string) {
+  if (document.getElementById("cryzo-update-banner")) return
+  const bar = document.createElement("div")
+  bar.id = "cryzo-update-banner"
+  bar.style.cssText =
+    "position:fixed;right:16px;bottom:16px;z-index:2147483647;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:#1b1b1d;color:#f4f4f5;box-shadow:0 10px 30px rgba(0,0,0,0.45);font:13px/1.4 system-ui,-apple-system,sans-serif;"
+  const label = document.createElement("span")
+  label.textContent = `Cryzo ${version} is ready`
+  const restart = document.createElement("button")
+  restart.type = "button"
+  restart.textContent = "Restart to update"
+  restart.style.cssText =
+    "padding:5px 10px;border-radius:7px;border:none;background:#f4f4f5;color:#111113;font:600 12px/1.3 inherit;cursor:pointer;"
+  restart.addEventListener("click", () => {
+    restart.disabled = true
+    restart.textContent = "Restarting..."
+    void invoke("restart_for_update").catch(() => {
+      restart.disabled = false
+      restart.textContent = "Restart to update"
+    })
+  })
+  const dismiss = document.createElement("button")
+  dismiss.type = "button"
+  dismiss.textContent = "×"
+  dismiss.setAttribute("aria-label", "Dismiss update notice")
+  dismiss.style.cssText =
+    "padding:2px 6px;border:none;background:transparent;color:#a1a1aa;font:16px/1 inherit;cursor:pointer;"
+  dismiss.addEventListener("click", () => bar.remove())
+  bar.append(label, restart, dismiss)
+  document.body.append(bar)
+}
+
+void listen<{ version?: string }>("cryzo:update-ready", (event) => {
+  const version = event.payload?.version
+  if (typeof version === "string" && version.length > 0) showUpdateBanner(version)
+}).catch(() => undefined)
 
 window.addEventListener("error", reportFault)
 window.addEventListener("unhandledrejection", reportFault)

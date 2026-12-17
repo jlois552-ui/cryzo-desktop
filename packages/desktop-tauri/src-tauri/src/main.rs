@@ -18,6 +18,7 @@ use std::sync::{
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
 
 /// cryzo:// links that arrived before the interface could take them, such as the link that
 /// started Cryzo.
@@ -40,6 +41,34 @@ async fn report_renderer_fault(engine: State<'_, Arc<Engine>>) -> Result<(), Str
     RENDERER_FAULTED.store(true, Ordering::Relaxed);
     cryzo_engine::analytics::renderer_error(&engine);
     Ok(())
+}
+
+#[tauri::command]
+fn restart_for_update(app: tauri::AppHandle) {
+    app.restart();
+}
+
+/// Checks GitHub Releases for a signed update shortly after startup and every 4 hours, downloads
+/// and verifies it in the background, then notifies the UI to offer a one-click restart.
+fn spawn_updater(app: tauri::AppHandle) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        loop {
+            if let Ok(updater) = app.updater()
+                && let Ok(Some(update)) = updater.check().await
+            {
+                let version = update.version.clone();
+                if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
+                    let _ = app.emit("cryzo:update-ready", json!({ "version": version }));
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(4 * 60 * 60)).await;
+        }
+    });
 }
 
 #[tauri::command]
@@ -233,6 +262,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _arguments, _directory| reveal(app)))
         // cryzo://mcp/install links, Cryzo's "Add to Cursor" buttons.
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--background"]),
@@ -325,6 +355,7 @@ fn main() {
             host.watch_account_sign_out(app.handle());
             app.manage(host);
             app.manage(engine);
+            spawn_updater(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -334,6 +365,7 @@ fn main() {
             native_fetch,
             native_interrupt,
             report_renderer_fault,
+            restart_for_update,
             native_socket_open,
             native_socket_send,
             native_socket_close,

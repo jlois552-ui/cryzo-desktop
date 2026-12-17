@@ -13,11 +13,16 @@ import { useServerSDK } from "@/runtime/server/client"
 import { showToast } from "@/shell/notifications/toast"
 import { cloudRequest } from "@/shell/cloud/api"
 import { track } from "@/runtime/analytics"
+import { chunkRms, encodeWavBase64 } from "./wav"
 
-// Dictation has no length limit of its own, as ChatGPT's no longer does: the recording is sent in
-// pieces shorter than the gateway's 60-second cap, and each piece's words land in the composer as
-// soon as it is transcribed. Only the daily allowance (an hour) ends a long dictation.
-const PIECE_SECONDS = 50
+// Dictation has no length limit of its own, as ChatGPT's no longer does: audio is captured
+// continuously as PCM and flushed in 16 kHz mono WAV pieces (on a natural pause after 20s, or at
+// 35s max) so words land in the composer as you speak with zero cutoffs. Only the daily allowance
+// (an hour) ends a long dictation.
+const SOFT_PIECE_SECONDS = 20
+const HARD_PIECE_SECONDS = 35
+const PAUSE_MS = 650
+const VOICE_RMS_THRESHOLD = 0.015
 const BARS = 24
 
 /**
@@ -31,18 +36,28 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
   const platform = usePlatform()
   const language = useLanguage()
   const dialog = useDialog()
-  const [state, setState] = createStore({ recording: false, busy: false, seconds: 0 })
+  const [state, setState] = createStore({ recording: false, pending: 0, seconds: 0 })
   const session: {
     stream?: MediaStream
-    recorder?: MediaRecorder
     timer?: ReturnType<typeof setInterval>
     cancelled: boolean
     audio?: AudioContext
+    source?: MediaStreamAudioSourceNode
+    processor?: ScriptProcessorNode
+    sink?: GainNode
     frame?: number
+    chunks: Float32Array[]
+    sampleCount: number
+    sampleRate: number
+    lastVoiceAt: number
     // Pieces are transcribed one after another, so their words land in the order they were said.
     queue: Promise<void>
   } = {
     cancelled: false,
+    chunks: [],
+    sampleCount: 0,
+    sampleRate: 48_000,
+    lastVoiceAt: 0,
     queue: Promise.resolve(),
   }
   let canvas: HTMLCanvasElement | undefined
@@ -67,13 +82,53 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     void dialog.show(() => <DialogConnectProvider controller={controller} standalone />)
   }
 
-  // Bars that follow the voice, drawn in the text color so they suit both themes.
-  const waveform = (stream: MediaStream) => {
+  // Captures continuous mono PCM audio while drawing the live waveform. Encoding WAV directly from
+  // Web Audio avoids Linux WebKitGTK MediaRecorder 0-byte bugs and flushes long dictations with
+  // zero gaps between pieces.
+  const capture = async (stream: MediaStream) => {
     const audio = new AudioContext()
+    if (audio.state === "suspended") await audio.resume().catch(() => undefined)
+    const source = audio.createMediaStreamSource(stream)
     const analyser = audio.createAnalyser()
     analyser.fftSize = 256
-    audio.createMediaStreamSource(stream).connect(analyser)
+    source.connect(analyser)
+
+    const processor = audio.createScriptProcessor(4096, 1, 1)
+    const sink = audio.createGain()
+    sink.gain.value = 0
+    source.connect(processor)
+    processor.connect(sink)
+    sink.connect(audio.destination)
+
     session.audio = audio
+    session.source = source
+    session.processor = processor
+    session.sink = sink
+    session.sampleRate = audio.sampleRate
+    session.chunks = []
+    session.sampleCount = 0
+    session.lastVoiceAt = Date.now()
+
+    processor.onaudioprocess = (event) => {
+      if (session.cancelled) return
+      const input = event.inputBuffer.getChannelData(0)
+      if (input.length === 0) return
+
+      const copy = new Float32Array(input.length)
+      copy.set(input)
+      session.chunks.push(copy)
+      session.sampleCount += copy.length
+
+      const now = Date.now()
+      if (chunkRms(copy) >= VOICE_RMS_THRESHOLD) session.lastVoiceAt = now
+
+      const pieceSeconds = session.sampleCount / session.sampleRate
+      const paused = now - session.lastVoiceAt >= PAUSE_MS
+      if (pieceSeconds >= HARD_PIECE_SECONDS || (pieceSeconds >= SOFT_PIECE_SECONDS && paused)) {
+        flushPiece()
+      }
+    }
+
     const levels = new Uint8Array(analyser.frequencyBinCount)
     const draw = () => {
       session.frame = requestAnimationFrame(draw)
@@ -96,21 +151,31 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     draw()
   }
 
-  // One piece of the dictation. Each piece is its own recorder, so every upload is a complete file
-  // Whisper can decode on its own.
-  const piece = (stream: MediaStream) => {
-    const recorder = new MediaRecorder(stream)
-    const chunks: Blob[] = []
-    const started = Date.now()
-    recorder.ondataavailable = (event) => chunks.push(event.data)
-    recorder.onstop = () => {
-      if (session.cancelled) return
-      const blob = new Blob(chunks, { type: recorder.mimeType })
-      const seconds = (Date.now() - started) / 1000
-      session.queue = session.queue.then(() => transcribe(blob, seconds))
+  const flushPiece = (final = false) => {
+    const chunks = session.chunks
+    const sampleRate = session.sampleRate
+    session.chunks = []
+    session.sampleCount = 0
+    session.lastVoiceAt = Date.now()
+    if (chunks.length === 0) {
+      if (final && state.pending === 0) {
+        fail("No audio was captured from your microphone. Check your system input device and try again.")
+      }
+
+      return
     }
-    recorder.start()
-    session.recorder = recorder
+
+    const encoded = encodeWavBase64(chunks, sampleRate)
+    if (!encoded) {
+      if (final && state.pending === 0) {
+        fail("No audio was captured from your microphone. Check your system input device and try again.")
+      }
+
+      return
+    }
+
+    setState("pending", (count) => count + 1)
+    session.queue = session.queue.then(() => transcribe(encoded.audio, encoded.seconds))
   }
 
   // Where to allow the microphone, for the system this window runs on.
@@ -140,14 +205,10 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     if (stream instanceof Error) return fail(stream.name === "NotAllowedError" ? denied() : stream.message)
     session.stream = stream
     session.cancelled = false
-    piece(stream)
     setState({ recording: true, seconds: 0 })
-    waveform(stream)
+    await capture(stream)
     session.timer = setInterval(() => {
       setState("seconds", (seconds) => seconds + 1)
-      if (state.seconds % PIECE_SECONDS !== 0 || session.recorder?.state !== "recording") return
-      session.recorder.stop()
-      piece(stream)
     }, 1000)
     addEventListener("keydown", escape)
   }
@@ -155,11 +216,22 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
   const stop = (cancel = false) => {
     clearInterval(session.timer)
     if (session.frame !== undefined) cancelAnimationFrame(session.frame)
-    void session.audio?.close().catch(() => undefined)
-    session.audio = undefined
     removeEventListener("keydown", escape)
     session.cancelled = cancel
-    if (session.recorder?.state === "recording") session.recorder.stop()
+    if (session.processor) session.processor.onaudioprocess = null
+    if (!cancel && state.recording) flushPiece(true)
+    if (cancel) {
+      session.chunks = []
+      session.sampleCount = 0
+    }
+    session.processor?.disconnect()
+    session.source?.disconnect()
+    session.sink?.disconnect()
+    session.processor = undefined
+    session.source = undefined
+    session.sink = undefined
+    void session.audio?.close().catch(() => undefined)
+    session.audio = undefined
     session.stream?.getTracks().forEach((track) => track.stop())
     session.stream = undefined
     setState("recording", false)
@@ -169,27 +241,33 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
     if (event.key === "Escape") stop(true)
   }
 
-  const transcribe = async (blob: Blob, seconds: number) => {
-    setState("busy", true)
-    const data = await base64(blob)
-      .then((audio) =>
-        cloudRequest({
-          url: sdk.url,
-          password: sdk.http.password,
-          platform,
-          directory: "",
-          path: "transcribe",
-          body: { audio, seconds },
-          fallback: language.t("mic.error"),
-        }),
-      )
+  const transcribe = async (audio: string, seconds: number) => {
+    const send = () =>
+      cloudRequest({
+        url: sdk.url,
+        password: sdk.http.password,
+        platform,
+        directory: "",
+        path: "transcribe",
+        body: { audio, seconds },
+        fallback: language.t("mic.error"),
+      })
+
+    const data = await send()
+      .catch(async (error: unknown) => {
+        const text = error instanceof Error ? error.message : String(error)
+        if (/sign in|daily|limit|allowance|429|401/i.test(text)) throw error
+        // Retry once on transient network/Whisper glitches during long dictation.
+        return send()
+      })
       .catch((error: unknown) => {
-        fail(error instanceof Error ? error.message : String(error))
-        // Out of today's allowance (or offline): stop listening rather than fail every piece.
-        if (state.recording) stop()
+        const text = error instanceof Error ? error.message : String(error)
+        fail(text)
+        // Out of today's allowance or signed out: stop listening rather than fail every piece.
+        if (state.recording && /sign in|daily|limit|allowance|429|401/i.test(text)) stop()
         return undefined
       })
-    setState("busy", false)
+    setState("pending", (count) => Math.max(0, count - 1))
     const text = typeof data?.text === "string" ? data.text.trim() : ""
     if (text) props.onText(`${text} `)
     if (text) track({ url: sdk.url, password: sdk.http.password }, platform, "dictation_used", { seconds: Math.round(seconds) })
@@ -197,7 +275,8 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
 
   onCleanup(() => stop(true))
 
-  const label = () => (state.busy ? language.t("mic.busy") : language.t("mic.start"))
+  const busy = () => state.pending > 0
+  const label = () => (busy() ? language.t("mic.busy") : language.t("mic.start"))
   const time = () => `${Math.floor(state.seconds / 60)}:${String(state.seconds % 60).padStart(2, "0")}`
 
   return (
@@ -211,11 +290,11 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
             variant="ghost-muted"
             data-action="composer-mic"
             aria-label={label()}
-            disabled={state.busy}
+            disabled={busy()}
             class="me-1 px-1.5"
             onClick={() => void start()}
           >
-            <Show when={state.busy} fallback={<Icon name="mic" size="small" />}>
+            <Show when={busy()} fallback={<Icon name="mic" size="small" />}>
               <Loader class="size-4" />
             </Show>
           </Button>
@@ -249,17 +328,4 @@ export function ComposerMic(props: { onText: (text: string) => void }) {
       </div>
     </Show>
   )
-}
-
-/**
- * The recording as base64, exactly as the browser recorded it (AAC in MP4 on iPhones, Opus in WebM
- * elsewhere). Whisper decodes both, so the upload stays small and the browser does no decoding or
- * resampling of its own.
- */
-async function base64(blob: Blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  const parts: string[] = []
-  for (let index = 0; index < bytes.length; index += 0x8000)
-    parts.push(String.fromCharCode(...bytes.subarray(index, index + 0x8000)))
-  return btoa(parts.join(""))
 }

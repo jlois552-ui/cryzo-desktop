@@ -201,6 +201,8 @@ jobs:
           APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY || '' }}
           APPLE_API_PRIVATE_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_API_KEY" ]; then
             export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
@@ -209,7 +211,13 @@ jobs:
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_ISSUER APPLE_API_KEY
           fi
           unset APPLE_API_PRIVATE_KEY
-          bunx tauri build ${TARGET:+--target "$TARGET"}
+          UPDATER_ARGS=()
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            UPDATER_ARGS=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          else
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          bunx tauri build ${TARGET:+--target "$TARGET"} "${UPDATER_ARGS[@]}"
       - name: Check the Mac signature and notarization
         if: runner.os == 'macOS'
         shell: bash
@@ -226,7 +234,9 @@ jobs:
           name: cryzo-${{ matrix.name }}
           path: |
             native/target/**/bundle/**/*.dmg
+            native/target/**/bundle/**/*.tar.gz
             native/target/**/bundle/**/*.deb
             native/target/**/bundle/**/*.AppImage
+            native/target/**/bundle/**/*.sig
             native/target/**/bundle/nsis/*.exe
           if-no-files-found: error
