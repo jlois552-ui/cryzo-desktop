@@ -11,7 +11,10 @@ use desktop::{native_socket_close, native_socket_open, native_socket_send};
 
 use cryzo_engine::{credentials::Credentials, service::Engine, tools::Operation};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
@@ -29,8 +32,12 @@ fn deep_links(links: State<'_, Links>) -> Vec<String> {
 
 type NativeResult = Result<Value, String>;
 
+/// True after the renderer reports an uncaught crash/fault so close/reopen never traps a dead gray window.
+static RENDERER_FAULTED: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
 async fn report_renderer_fault(engine: State<'_, Arc<Engine>>) -> Result<(), String> {
+    RENDERER_FAULTED.store(true, Ordering::Relaxed);
     cryzo_engine::analytics::renderer_error(&engine);
     Ok(())
 }
@@ -164,6 +171,11 @@ async fn save_credential(
 /// window, not a webview window: once the browser pane adds its webviews it holds several, and the
 /// webview-window lookup no longer finds it, which left a closed Cryzo impossible to reopen.
 fn reveal(app: &tauri::AppHandle) {
+    if RENDERER_FAULTED.swap(false, Ordering::Relaxed)
+        && let Some(webview) = app.get_webview("main")
+    {
+        let _ = webview.reload();
+    }
     if let Some(window) = app.get_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -204,6 +216,12 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    // WebKitGTK 4.1's DMABUF renderer frequently crashes or stays gray on Linux Wayland/NVIDIA setups.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: called at process startup before spawning threads or initializing GTK/WebKit.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     // On macOS desktop control draws its overlay from a copy of this executable.
     cryzo_desktop_control::overlay_helper();
     // Before anything else starts: apps opened from the Dock or an app menu need the login shell's PATH.
@@ -222,8 +240,10 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             // Closing the window keeps Cryzo running in the tray, so remote control stays connected.
+            // Never trap a faulted/gray renderer in the tray: let closing quit cleanly so reopen recovers.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == "main"
+                && !RENDERER_FAULTED.load(Ordering::Relaxed)
                 && window
                     .app_handle()
                     .try_state::<DesktopHost>()

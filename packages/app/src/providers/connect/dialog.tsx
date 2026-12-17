@@ -532,7 +532,12 @@ function ProviderConnection(props: {
 
       // Like the TUI, every connection continues to that provider's models, not just the first.
       // MCP servers have no models, so they close instead.
-      const first = mcp() ? undefined : connectionGroups()[0]?.models[0]
+      const groupModels = connectionGroups()[0]?.models ?? []
+      const first = mcp()
+        ? undefined
+        : props.provider === "cryzo"
+          ? (groupModels.find((model) => !model.cost.some((tier) => tier.input > 0)) ?? groupModels[0])
+          : groupModels[0]
 
       if (first) {
         setState({ models: true, selectedModel: modelKey(first) })
@@ -1577,8 +1582,14 @@ function ProviderConnection(props: {
                   onClick={() => setState("selectedModel", modelKey(model))}
                 >
                   <div data-slot="settings-row-copy">
-                    <div data-slot="settings-row-title">
+                    <div data-slot="settings-row-title" class="flex items-center gap-1.5">
                       <span class="min-w-0 truncate">{model.name}</span>
+                      <Show when={model.providerID === "cryzo" && !model.cost.some((tier) => tier.input > 0)}>
+                        <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
+                      </Show>
+                      <Show when={model.providerID === "cryzo" && model.cost.some((tier) => tier.input > 0)}>
+                        <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
+                      </Show>
                     </div>
                   </div>
                   <div data-slot="settings-row-control" class="size-4">
