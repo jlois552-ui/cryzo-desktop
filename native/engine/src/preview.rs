@@ -355,27 +355,28 @@ pub async fn page_read(engine: &Engine) -> Result<String> {
     )?;
     // The page's tree stops at an iframe. Frames on the same site, such as a sign-in dialog, are
     // read by their frame ID and act like the rest of the page; others can't be read from here.
-    let frames = pane.cdp("Page.getFrameTree", json!({})).await?;
-    for (url, frame) in child_frames(&frames["frameTree"]) {
-        if lines.len() >= PAGE_LINES {
-            break;
-        }
-        let Ok(tree) = pane
-            .cdp("Accessibility.getFullAXTree", json!({"frameId":frame}))
-            .await
-        else {
-            continue;
-        };
-        let Ok((inner, _)) = cryzo_desktop_control::ax::snapshot(
-            &tree,
-            &mut |backend| format!("e{backend}"),
-            PAGE_LINES - lines.len(),
-        ) else {
-            continue;
-        };
-        if !inner.is_empty() {
-            lines.push(format!("  frame {url}:"));
-            lines.extend(inner.into_iter().map(|line| format!("  {line}")));
+    if let Ok(frames) = pane.cdp("Page.getFrameTree", json!({})).await {
+        for (url, frame) in child_frames(&frames["frameTree"]) {
+            if lines.len() >= PAGE_LINES {
+                break;
+            }
+            let Ok(tree) = pane
+                .cdp("Accessibility.getFullAXTree", json!({"frameId":frame}))
+                .await
+            else {
+                continue;
+            };
+            let Ok((inner, _)) = cryzo_desktop_control::ax::snapshot(
+                &tree,
+                &mut |backend| format!("e{backend}"),
+                PAGE_LINES - lines.len(),
+            ) else {
+                continue;
+            };
+            if !inner.is_empty() {
+                lines.push(format!("  frame {url}:"));
+                lines.extend(inner.into_iter().map(|line| format!("  {line}")));
+            }
         }
     }
     if lines.len() >= PAGE_LINES {

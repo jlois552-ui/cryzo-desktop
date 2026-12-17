@@ -94,8 +94,26 @@ async function cryzoCdp(method, params) {
       }
       return {}
     }
-    case "Accessibility.getFullAXTree":
-      return { nodes: tree(idOf) }
+    case "Page.getFrameTree": {
+      const childFrames = [...document.querySelectorAll("iframe")]
+        .filter((frame) => {
+          try {
+            return Boolean(frame.contentDocument?.body)
+          } catch {
+            return false
+          }
+        })
+        .map((frame) => ({
+          frame: { id: `f${idOf(frame)}`, url: frame.contentWindow?.location?.href || frame.src || "" },
+          childFrames: [],
+        }))
+      return { frameTree: { frame: { id: "main", url: location.href }, childFrames } }
+    }
+    case "Accessibility.getFullAXTree": {
+      const frame = params?.frameId ? nodeOf(String(params.frameId).replace(/^f/, "")) : null
+      const doc = frame ? frame.contentDocument : document
+      return { nodes: doc ? tree(idOf, doc) : [] }
+    }
     case "Page.captureScreenshot":
       throw new Error("page screenshots aren't available in this browser pane yet; read the page with page_read")
     default:
@@ -104,17 +122,18 @@ async function cryzoCdp(method, params) {
 }
 
 // The page as Chrome-style accessibility nodes: role, name, states and children.
-function tree(idOf) {
+function tree(idOf, doc = document) {
   const nodes = []
+  const view = doc.defaultView || window
   const hidden = (element) => {
     if (element.hidden || element.getAttribute("aria-hidden") === "true") return true
-    const style = getComputedStyle(element)
+    const style = view.getComputedStyle(element)
     return style.display === "none" || style.visibility === "hidden"
   }
   const text = (node) => (node.textContent || "").replace(/\s+/g, " ").trim()
   const labelled = (element) => {
     const ids = element.getAttribute("aria-labelledby")
-    if (ids) return ids.split(/\s+/).map((id) => text(document.getElementById(id) || document.createElement("i"))).join(" ").trim()
+    if (ids) return ids.split(/\s+/).map((id) => text(doc.getElementById(id) || doc.createElement("i"))).join(" ").trim()
     const label = element.getAttribute("aria-label")
     if (label) return label.trim()
     if (element.labels?.length) return [...element.labels].map(text).join(" ").trim()
@@ -174,7 +193,7 @@ function tree(idOf) {
     const ignored = role === "none" || role === "presentation"
     const properties = []
     if (element.disabled || element.getAttribute("aria-disabled") === "true") properties.push(property("disabled", true))
-    if (document.activeElement === element) properties.push(property("focused", true))
+    if (doc.activeElement === element) properties.push(property("focused", true))
     if ("checked" in element && ["checkbox", "radio"].includes(role)) properties.push(property("checked", element.checked ? "true" : "false"))
     else if (element.hasAttribute("aria-checked")) properties.push(property("checked", element.getAttribute("aria-checked")))
     if (element.hasAttribute("aria-expanded")) properties.push(property("expanded", element.getAttribute("aria-expanded") === "true"))
@@ -198,9 +217,9 @@ function tree(idOf) {
     }
     return String(id)
   }
-  const rootId = idOf(document)
-  const root = { nodeId: String(rootId), backendDOMNodeId: rootId, ignored: false, role: { type: "role", value: "RootWebArea" }, name: { type: "computedString", value: document.title }, properties: [], childIds: [] }
+  const rootId = idOf(doc)
+  const root = { nodeId: String(rootId), backendDOMNodeId: rootId, ignored: false, role: { type: "role", value: "RootWebArea" }, name: { type: "computedString", value: doc.title }, properties: [], childIds: [] }
   nodes.push(root)
-  if (document.body) root.childIds.push(visit(document.body))
+  if (doc.body) root.childIds.push(visit(doc.body))
   return nodes
 }

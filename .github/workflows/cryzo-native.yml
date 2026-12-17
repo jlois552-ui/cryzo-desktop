@@ -7,6 +7,14 @@ on:
         description: Build only the public macOS and Linux installers
         type: boolean
         default: false
+      macos_only:
+        description: Build only the macOS universal installer
+        type: boolean
+        default: false
+      store_only:
+        description: Build only the Microsoft Store .msix package
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +25,7 @@ concurrency:
 
 jobs:
   engine:
-    if: ${{ !inputs.public_downloads_only }}
+    if: ${{ !inputs.public_downloads_only && !inputs.store_only && !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +52,7 @@ jobs:
         run: cargo test --locked -p cryzo-engine
 
   desktop:
-    if: ${{ !inputs.public_downloads_only }}
+    if: ${{ !inputs.public_downloads_only && !inputs.store_only && !inputs.macos_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +95,7 @@ jobs:
   # comes from the STORE_* variables (Partner Center, Product identity); without them it carries a test
   # identity, which proves the package builds but can't be submitted. See native/WINDOWS-STORE.md.
   store:
-    if: ${{ !inputs.public_downloads_only }}
+    if: ${{ inputs.store_only || (!inputs.public_downloads_only && !inputs.macos_only) }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -153,10 +161,11 @@ jobs:
   # Installers for each OS, kept as workflow artifacts. They build on their own rather than waiting
   # for the checks above, so a queue for one OS's runners never holds back the others' installers.
   bundle:
+    if: ${{ !inputs.store_only }}
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON(inputs.public_downloads_only && '["macos-universal","linux-x64"]' || '["windows-x64","macos-universal","linux-x64"]') }}
+        name: ${{ fromJSON(inputs.macos_only && '["macos-universal"]' || (inputs.public_downloads_only && '["macos-universal","linux-x64"]' || '["windows-x64","macos-universal","linux-x64"]')) }}
         include:
           - name: macos-universal
             os: macos-latest
@@ -211,7 +220,7 @@ jobs:
           spctl --assess --type execute --verbose "$app"
           xcrun stapler validate "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: cryzo-${{ matrix.name }}

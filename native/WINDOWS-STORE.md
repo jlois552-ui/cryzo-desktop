@@ -22,11 +22,25 @@ because it runs your commands and, when you ask, drives other apps.
 Send those three values to Cryzo (they aren't secret), or set them yourself as GitHub repository
 variables `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_NAME`.
 
-## 2. Build the package (GitHub)
+## 2. Build the submission package (one command)
 
-GitHub → Actions → **Cryzo native** → **Run workflow** on `cryzo-native`. The `store` job builds the
-app with Microsoft's toolchain and uploads `cryzo-windows-store` (`Cryzo_<version>_x64.msix`).
-Without the three variables the package has a test identity: it builds, but can't be submitted.
+Once you have those three values, run:
+
+```powershell
+.\script\windows-store-release.ps1 `
+  -IdentityName "<Package/Identity/Name>" `
+  -Publisher "<Package/Identity/Publisher>" `
+  -PublisherDisplayName "<Package/Properties/PublisherDisplayName>"
+```
+
+It saves `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_NAME` as GitHub repository
+variables, runs **Cryzo native** with `store_only=true` (one Windows runner, skipping Mac/Linux),
+and downloads `Cryzo_<version>_x64.msix` to `Downloads\Cryzo-Windows-Store\`.
+
+Or trigger it manually: GitHub → Actions → **Cryzo native** → **Run workflow** (`store_only=true`).
+Without the three variables the package carries a test identity (`Cryzo.Desktop.Test`): it builds,
+but can't be submitted. Microsoft Store Developer CLI (`msstore`) is also installed on this PC if you
+want to publish from the terminal after Partner Center verification.
 
 ## 3. Submit
 
