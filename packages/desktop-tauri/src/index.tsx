@@ -65,7 +65,18 @@ void listen<{ version?: string }>("cryzo:update-ready", (event) => {
   if (typeof version === "string" && version.length > 0) showUpdateBanner(version)
 }).catch(() => undefined)
 
-window.addEventListener("error", reportFault)
+const RESIZE_LOOP_WARNINGS = new Set([
+  "ResizeObserver loop completed with undelivered notifications.",
+  "ResizeObserver loop limit exceeded",
+])
+
+window.addEventListener("error", (event) => {
+  if (RESIZE_LOOP_WARNINGS.has(event.message)) {
+    event.preventDefault()
+    return
+  }
+  reportFault()
+})
 window.addEventListener("unhandledrejection", reportFault)
 window.addEventListener("cryzo:renderer-fault", (event) => {
   event.preventDefault()

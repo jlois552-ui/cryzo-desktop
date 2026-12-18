@@ -1,10 +1,14 @@
-const resizeLoopWarning = "ResizeObserver loop completed with undelivered notifications."
+const resizeLoopWarnings = new Set([
+  "ResizeObserver loop completed with undelivered notifications.",
+  "ResizeObserver loop limit exceeded",
+])
+
+window.addEventListener("error", (event) => {
+  if (resizeLoopWarnings.has(event.message)) event.preventDefault()
+})
 
 if (import.meta.env.DEV) {
   installConsoleStacks()
-  window.addEventListener("error", (event) => {
-    if (event.message === resizeLoopWarning) event.preventDefault()
-  })
 }
 
 function installConsoleStacks() {
