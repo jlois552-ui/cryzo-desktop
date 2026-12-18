@@ -1,39 +1,57 @@
-//! Chats on every computer the user signs in on, as in ChatGPT: each computer uploads its own
-//! chats' event logs to the user's Cryzo account (the gateway's /chats routes) and replays the
-//! other computers' chats into local copies that follow the original as it grows. Once the user
-//! sends a message in a copy, it's their chat on this computer: it stops following and uploads
-//! like any other. Chats changed in the last 30 days, and every new one, sync while signed in.
+//! Chats on every computer the user signs in on, as in ChatGPT, and one chat that can run on any of
+//! them. Each chat in the user's Cryzo account (the gateway's /chats routes) has one owner, the
+//! computer that runs it and uploads its events; the others replay those events into local copies
+//! that follow it. Sending a message moves the chat: with "Run on" set to this computer, it takes
+//! the chat over; set to another, the message goes to that computer as a handoff, which takes the
+//! chat over and runs it, and its reply syncs back here. Chats changed in the last 30 days, and
+//! every new one, sync while signed in.
 use crate::{
     remote,
     service::Engine,
     session_store::{id, now, tokens},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::{Json, Router, extract::State, routing::post};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const NAMESPACE: &str = "sync";
-/// Local copies of other computers' chats: local session ID → where it came from and how far.
-const COPIES: &str = "sync-copy";
+/// How each local chat lines up with the account's: local session ID → `{session, seq, localSeq}`,
+/// the account's chat ID and the last account and local events they share.
+const LINKS: &str = "sync-copy";
+/// The computer each chat's next message runs on, when the user chose one: local session → device.
+const TARGETS: &str = "sync-target";
 const RECENT_MS: u64 = 30 * 86_400_000;
 /// Events per upload, before compression.
 const BATCH: usize = 2 * 1024 * 1024;
+/// How often the computer checks for handoffs, and syncs while one is under way.
+const TICK: Duration = Duration::from_secs(5);
+/// How often it syncs every chat otherwise.
 const EVERY: Duration = Duration::from_secs(30);
+/// How long a chat that was just handed over syncs every tick.
+const HOT: Duration = Duration::from_secs(600);
+/// A handoff that can't start in this long is given up, with a reason the sender sees.
+const HANDOFF_WAIT_MS: u64 = 10 * 60_000;
 /// More new events than this reach an open chat when it's next opened rather than one by one.
 const LIVE_EVENTS: usize = 500;
+
+/// Chats handed over recently, which sync every tick.
+static HOT_CHATS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// Serializes syncs, so a prompt's take-over and the background loop never replay at once.
+static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/api/cryzo/sync", post(settings))
+        .route("/api/cryzo/sync/chat", post(chat_settings))
         .with_state(engine)
 }
 
@@ -54,29 +72,179 @@ async fn settings(State(engine): State<Arc<Engine>>, Json(input): Json<Value>) -
     Json(json!({"enabled":enabled(&engine),"device":device_name()}))
 }
 
-/// Syncs every half minute while Cryzo runs, once startup has settled.
+/// The composer's Run on choice for chat `session`: the user's computers, which one owns the chat
+/// and which runs its next message. `target` (a device ID, or null for this computer) changes it.
+async fn chat_settings(
+    State(engine): State<Arc<Engine>>,
+    Json(input): Json<Value>,
+) -> std::result::Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let reply = async {
+        let session = input["session"]
+            .as_str()
+            .filter(|session| session.starts_with("ses_"))
+            .context("chat ID missing")?;
+        let me = device(&engine)?;
+        if !enabled(&engine) {
+            return Ok(json!({"enabled":false,"devices":[],"target":me,"me":me}));
+        }
+        let account = remote::account()?;
+        if input.get("target").is_some() {
+            let target = input["target"].as_str().filter(|target| *target != me);
+            engine.store.desktop_put_meta(
+                TARGETS,
+                session,
+                target.map(|target| json!(target)).as_ref(),
+            )?;
+        }
+        let devices = remote::call(
+            reqwest::Method::POST,
+            "chats/devices",
+            Some(account.clone()),
+            json!({}),
+        )
+        .await?;
+        let chat = link(&engine, session)?.map_or(session.to_owned(), |link| link.0);
+        let owner = listed(&account)
+            .await?
+            .into_iter()
+            .find(|row| row["session"] == chat)
+            .map(|row| json!({"device":row["device"],"name":row["deviceName"]}));
+        Ok::<_, anyhow::Error>(json!({
+            "enabled": true,
+            "me": me,
+            "devices": devices,
+            "owner": owner,
+            "target": target(&engine, session).unwrap_or(me),
+        }))
+    };
+    reply.await.map(Json).map_err(|error| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"_tag":"InvalidRequestError","message":format!("{error:#}")})),
+        )
+    })
+}
+
+/// Checks for handoffs every few seconds and syncs every chat every half minute, or every tick
+/// while a chat is being handed over, once startup has settled.
 pub fn start(engine: &Arc<Engine>) {
     let engine = Arc::downgrade(engine);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(25)).await;
+        let mut last = None::<Instant>;
         loop {
             let Some(current) = engine.upgrade() else {
                 return;
             };
             if enabled(&current)
                 && let Ok(account) = remote::account()
-                && let Err(error) = sync(&current, &account).await
             {
-                eprintln!("chat sync: {error:#}");
+                if let Err(error) = handoffs(&current, &account).await {
+                    eprintln!("chat sync: {error:#}");
+                }
+                if last.is_none_or(|last| last.elapsed() >= EVERY) || hot() {
+                    last = Some(Instant::now());
+                    let _sync = SYNC.lock().await;
+                    if let Err(error) = sync(&current, &account).await {
+                        eprintln!("chat sync: {error:#}");
+                    }
+                }
             }
             drop(current);
-            tokio::time::sleep(EVERY).await;
+            tokio::time::sleep(TICK).await;
         }
     });
 }
 
-async fn sync(engine: &Arc<Engine>, account: &str) -> Result<()> {
-    let device = device(engine)?;
+/// Called before a message is recorded in chat `session`. Returns the reply for a message sent to
+/// another computer, which isn't recorded here, or None to record and run it here, once this
+/// computer owns the chat.
+pub async fn before_prompt(
+    engine: &Arc<Engine>,
+    session: &str,
+    inbox: &str,
+    input: &Value,
+) -> Result<Option<Value>> {
+    if !enabled(engine) {
+        return Ok(None);
+    }
+    let Ok(account) = remote::account() else {
+        return Ok(None);
+    };
+    let me = device(engine)?;
+    let target = target(engine, session).unwrap_or_else(|| me.clone());
+    let chat = link(engine, session)?.map_or(session.to_owned(), |link| link.0);
+    let _sync = SYNC.lock().await;
+    let Some(row) = listed(&account)
+        .await?
+        .into_iter()
+        .find(|row| row["session"] == chat)
+    else {
+        if target != me {
+            bail!(
+                "This chat hasn't synced yet, so it can't run on another computer. Try again in a moment."
+            );
+        }
+        return Ok(None);
+    };
+    let owner = row["deviceName"]
+        .as_str()
+        .unwrap_or("the other computer")
+        .to_owned();
+    if target != me {
+        if input["files"]
+            .as_array()
+            .is_some_and(|files| !files.is_empty())
+        {
+            bail!("Attachments stay on this computer. Send them with Run on set to this computer.");
+        }
+        let prompt = match input
+            .get("metadata")
+            .filter(|metadata| metadata.is_object())
+        {
+            Some(metadata) => json!({"id":inbox,"text":input["text"],"metadata":metadata}),
+            None => json!({"id":inbox,"text":input["text"]}),
+        };
+        remote::call(
+            reqwest::Method::POST,
+            "chats/handoff",
+            Some(account.clone()),
+            json!({"session":chat,"device":target,"fromDevice":me,"prompt":prompt}),
+        )
+        .await?;
+        heat(session);
+        let mut payload = json!({"text":input["text"]});
+        if prompt.get("metadata").is_some() {
+            payload["metadata"] = prompt["metadata"].clone();
+        }
+        return Ok(Some(json!({"data":{
+            "id": inbox,
+            "sessionID": session,
+            "time": {"created": now()},
+            "type": "user",
+            "payload": payload,
+            "delivery": "steer",
+            "forwarded": target_name(&account, &target).await.unwrap_or(owner),
+        }})));
+    }
+    if row["device"] == me {
+        return Ok(None);
+    }
+    // Carry on here: catch up on what the owner wrote, then take the chat over.
+    let local = session.to_owned();
+    let have = catch_up(engine, &account, &row, &local).await?;
+    let seq = row["seq"].as_u64().unwrap_or(0);
+    if have != seq || !take(engine, &account, &chat, have, None).await? {
+        bail!(
+            "{owner} is still working on this chat. Wait for it to finish, or set Run on to {owner}."
+        );
+    }
+    heat(session);
+    Ok(None)
+}
+
+/// The account's chats, newest first.
+async fn listed(account: &str) -> Result<Vec<Value>> {
     let listed = remote::call(
         reqwest::Method::POST,
         "chats/list",
@@ -84,104 +252,173 @@ async fn sync(engine: &Arc<Engine>, account: &str) -> Result<()> {
         json!({}),
     )
     .await?;
-    let chats: Vec<Value> = serde_json::from_value(listed).unwrap_or_default();
-    upload(engine, account, &device, &chats).await?;
-    download(engine, account, &device, &chats).await
+    Ok(serde_json::from_value(listed).unwrap_or_default())
 }
 
-/// Uploads this computer's chats past where the account has them. Older chats that never synced
-/// stay here, and a chat deleted here is removed from the account.
-async fn upload(engine: &Arc<Engine>, account: &str, device: &str, chats: &[Value]) -> Result<()> {
-    let uploaded: HashMap<&str, u64> = chats
-        .iter()
-        .filter(|chat| chat["device"] == device)
-        .filter_map(|chat| Some((chat["session"].as_str()?, chat["seq"].as_u64()?)))
-        .collect();
+async fn sync(engine: &Arc<Engine>, account: &str) -> Result<()> {
+    let me = device(engine)?;
+    let chats = listed(account).await?;
     let store = engine.clone();
-    let (states, heads, copies) = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (states, heads, links) = tokio::task::spawn_blocking(move || -> Result<_> {
         Ok((
             store.store.desktop_states()?,
             store.store.desktop_log_heads()?,
-            store.store.desktop_meta_entries(COPIES)?,
+            store.store.desktop_meta_entries(LINKS)?,
         ))
     })
     .await??;
-    let copies: HashMap<String, Value> = copies.into_iter().collect();
-    for state in states {
-        let Some(session) = state["info"]["id"].as_str() else {
-            continue;
+    let links: HashMap<String, Value> = links.into_iter().collect();
+    let by_chat: HashMap<String, String> = links
+        .iter()
+        .filter_map(|(local, link)| Some((link["session"].as_str()?.to_owned(), local.clone())))
+        .collect();
+    let states: HashMap<String, Value> = states
+        .into_iter()
+        .filter_map(|state| Some((state["info"]["id"].as_str()?.to_owned(), state)))
+        .collect();
+    let rows: HashMap<&str, &Value> = chats
+        .iter()
+        .filter_map(|row| Some((row["session"].as_str()?, row)))
+        .collect();
+    for (chat, row) in &rows {
+        let local = by_chat
+            .get(*chat)
+            .cloned()
+            .or_else(|| states.contains_key(*chat).then(|| chat.to_string()));
+        let result = match local {
+            Some(local) if row["device"] == me => {
+                upload(
+                    engine,
+                    account,
+                    &me,
+                    chat,
+                    Some(row),
+                    &local,
+                    &states,
+                    &heads,
+                    &links,
+                )
+                .await
+            }
+            Some(local) => follow(engine, account, row, &local, links.get(&local)).await,
+            None if row["updatedAt"].as_u64().unwrap_or(0) + RECENT_MS >= now() => {
+                copy(engine, account, row).await.map(|_| ())
+            }
+            None => Ok(()),
         };
-        let mut done = uploaded.get(session).copied().unwrap_or(0);
-        let head = heads.get(session).copied().unwrap_or(0);
-        if state["deleted"] == true {
-            if done > 0 {
-                forget(account, session).await?;
-            }
+        if let Err(error) = result {
+            eprintln!("chat sync: {chat}: {error:#}");
+        }
+    }
+    for (local, state) in &states {
+        let chat = links
+            .get(local)
+            .and_then(|link| link["session"].as_str())
+            .unwrap_or(local);
+        if rows.contains_key(chat) {
             continue;
         }
-        if head <= done
-            || (done == 0
-                && state["info"]["time"]["updated"].as_u64().unwrap_or(0) + RECENT_MS < now())
+        let result = if links.contains_key(local) {
+            // The chat left the account: its owner deleted it.
+            remove_copy(engine, local).await
+        } else if state["deleted"] != true
+            && state["info"]["time"]["updated"].as_u64().unwrap_or(0) + RECENT_MS >= now()
         {
-            continue;
-        }
-        // A copy of another computer's chat uploads only once the user carries it on here.
-        if let Some(copy) = copies.get(session) {
-            let (store, id, after) = (
-                engine.clone(),
-                session.to_owned(),
-                copy["localSeq"].as_u64().unwrap_or(0),
-            );
-            if !tokio::task::spawn_blocking(move || store.store.desktop_prompted_after(&id, after))
-                .await??
-            {
-                continue;
-            }
-        }
-        while done < head {
-            let (store, id) = (engine.clone(), session.to_owned());
-            let events =
-                tokio::task::spawn_blocking(move || store.store.desktop_log_raw(&id, done, BATCH))
-                    .await??;
-            let (Some((first, _)), Some((last, _))) = (events.first(), events.last()) else {
-                break;
-            };
-            let (first, last) = (*first, *last);
-            let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
-            for (_, event) in &events {
-                gzip.write_all(event.as_bytes())?;
-                gzip.write_all(b"\n")?;
-            }
-            let info = &state["info"];
-            let answer = remote::call(
-                reqwest::Method::POST,
-                "chats/push",
-                Some(account.to_owned()),
-                json!({
-                    "session": session,
-                    "device": device,
-                    "deviceName": device_name(),
-                    "title": info["title"],
-                    "directory": info["location"]["directory"],
-                    "createdAt": info["time"]["created"],
-                    "updatedAt": info["time"]["updated"],
-                    "fromSeq": first,
-                    "toSeq": last,
-                    "data": STANDARD.encode(gzip.finish()?),
-                }),
+            upload(
+                engine, account, &me, local, None, local, &states, &heads, &links,
             )
-            .await?;
-            let stored = answer["seq"].as_u64().unwrap_or(done);
-            // Refused because the account is elsewhere in the log: resume from there, once.
-            if answer["accepted"] != true && stored == done {
-                break;
-            }
-            done = if answer["accepted"] == true {
-                last
-            } else {
-                stored
-            };
+            .await
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            eprintln!("chat sync: {local}: {error:#}");
         }
+    }
+    Ok(())
+}
+
+/// Uploads the events of a chat this computer owns that the account doesn't have yet, numbered on
+/// from the account's, and removes the chat from the account when it was deleted here.
+#[allow(clippy::too_many_arguments)]
+async fn upload(
+    engine: &Arc<Engine>,
+    account: &str,
+    me: &str,
+    chat: &str,
+    row: Option<&Value>,
+    local: &str,
+    states: &HashMap<String, Value>,
+    heads: &HashMap<String, u64>,
+    links: &HashMap<String, Value>,
+) -> Result<()> {
+    let Some(state) = states.get(local) else {
+        return Ok(());
+    };
+    let mut done = row.and_then(|row| row["seq"].as_u64()).unwrap_or(0);
+    if state["deleted"] == true {
+        if row.is_some() {
+            forget(account, chat).await?;
+        }
+        return engine.store.desktop_put_meta(LINKS, local, None);
+    }
+    // Where this computer's log stands against the account's: as linked, or one to one for a
+    // chat that started here and has always been uploaded from here.
+    let mut local_done = links
+        .get(local)
+        .and_then(|link| link["localSeq"].as_u64())
+        .unwrap_or(done);
+    let head = heads.get(local).copied().unwrap_or(0);
+    while local_done < head {
+        let (store, id) = (engine.clone(), local.to_owned());
+        let events = tokio::task::spawn_blocking(move || {
+            store.store.desktop_log_raw(&id, local_done, BATCH)
+        })
+        .await??;
+        let Some((last_local, _)) = events.last() else {
+            break;
+        };
+        let last_local = *last_local;
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        for (index, (_, raw)) in events.iter().enumerate() {
+            let mut event: Value = serde_json::from_str(raw)?;
+            event["durable"]["seq"] = json!(done + index as u64 + 1);
+            gzip.write_all(event.to_string().as_bytes())?;
+            gzip.write_all(b"\n")?;
+        }
+        let info = &state["info"];
+        let to = done + events.len() as u64;
+        let answer = remote::call(
+            reqwest::Method::POST,
+            "chats/push",
+            Some(account.to_owned()),
+            json!({
+                "session": chat,
+                "device": me,
+                "deviceName": device_name(),
+                "title": info["title"],
+                "directory": info["location"]["directory"],
+                "createdAt": info["time"]["created"],
+                "updatedAt": info["time"]["updated"],
+                "fromSeq": done + 1,
+                "toSeq": to,
+                "data": STANDARD.encode(gzip.finish()?),
+            }),
+        )
+        .await?;
+        if answer["accepted"] != true {
+            bail!(
+                "the account is at event {} of this chat, not {done}",
+                answer["seq"]
+            );
+        }
+        done = to;
+        local_done = last_local;
+        engine.store.desktop_put_meta(
+            LINKS,
+            local,
+            Some(&json!({"session":chat,"seq":done,"localSeq":local_done})),
+        )?;
     }
     Ok(())
 }
@@ -197,80 +434,37 @@ async fn forget(account: &str, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// Brings other computers' chats here: a new copy for each recent chat, the new events of the
-/// copies still following theirs, and a deleted copy for each chat removed from the account.
-async fn download(
-    engine: &Arc<Engine>,
-    account: &str,
-    device: &str,
-    chats: &[Value],
-) -> Result<()> {
-    let store = engine.clone();
-    let copies =
-        tokio::task::spawn_blocking(move || store.store.desktop_meta_entries(COPIES)).await??;
-    let followed: HashMap<String, (String, Value)> = copies
-        .into_iter()
-        .filter_map(|(local, copy)| Some((copy["session"].as_str()?.to_owned(), (local, copy))))
-        .collect();
-    let listed: HashSet<&str> = chats
-        .iter()
-        .filter_map(|chat| chat["session"].as_str())
-        .collect();
-    for chat in chats.iter().filter(|chat| chat["device"] != device) {
-        let Some(session) = chat["session"].as_str() else {
-            continue;
-        };
-        let seq = chat["seq"].as_u64().unwrap_or(0);
-        let result = match followed.get(session) {
-            Some((local, copy)) => follow(engine, account, chat, local, copy, seq).await,
-            None if chat["updatedAt"].as_u64().unwrap_or(0) + RECENT_MS >= now() => {
-                copy(engine, account, chat).await
-            }
-            None => Ok(()),
-        };
-        if let Err(error) = result {
-            eprintln!("chat sync: couldn't bring {session} here: {error:#}");
+/// Deletes this computer's copy of a chat whose owner deleted it.
+async fn remove_copy(engine: &Arc<Engine>, local: &str) -> Result<()> {
+    let (store, local) = (engine.clone(), local.to_owned());
+    let event = tokio::task::spawn_blocking(move || -> Result<Option<Value>> {
+        let state = store.store.desktop_head(&local)?;
+        store.store.desktop_put_meta(LINKS, &local, None)?;
+        if state["deleted"] == true {
+            return Ok(None);
         }
-    }
-    for (session, (local, copy)) in &followed {
-        if listed.contains(session.as_str()) {
-            continue;
-        }
-        let (store, local, after) = (
-            engine.clone(),
-            local.clone(),
-            copy["localSeq"].as_u64().unwrap_or(0),
-        );
-        let event = tokio::task::spawn_blocking(move || -> Result<Option<Value>> {
-            let state = store.store.desktop_head(&local)?;
-            let mine = store.store.desktop_prompted_after(&local, after)?;
-            store.store.desktop_put_meta(COPIES, &local, None)?;
-            if mine || state["deleted"] == true {
-                return Ok(None);
-            }
-            Ok(Some(store.store.desktop_append(
-                &local,
-                "session.deleted",
-                json!({}),
-            )?))
-        })
-        .await??;
-        if let Some(event) = event {
-            engine.emit(event);
-        }
+        Ok(Some(store.store.desktop_append(
+            &local,
+            "session.deleted",
+            json!({}),
+        )?))
+    })
+    .await??;
+    if let Some(event) = event {
+        engine.emit(event);
     }
     Ok(())
 }
 
-/// Makes this computer's copy of another computer's chat.
-async fn copy(engine: &Arc<Engine>, account: &str, chat: &Value) -> Result<()> {
-    let session = chat["session"].as_str().context("chat ID missing")?;
+/// Makes this computer's copy of a chat another computer owns, and returns its local ID.
+async fn copy(engine: &Arc<Engine>, account: &str, row: &Value) -> Result<Option<String>> {
+    let session = row["session"].as_str().context("chat ID missing")?;
     let events = settled(fetch(account, session, 0).await?);
     let Some(last) = events
         .last()
         .and_then(|event| event["durable"]["seq"].as_u64())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let created = events
         .iter()
@@ -278,31 +472,32 @@ async fn copy(engine: &Arc<Engine>, account: &str, chat: &Value) -> Result<()> {
         .map(|event| event["data"].clone())
         .unwrap_or_default();
     let local = id("ses");
-    let store = engine.clone();
-    let chat = chat.clone();
+    let (store, row, id) = (engine.clone(), row.clone(), local.clone());
     let stored = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
-        let directory = place(&store, chat["directory"].as_str().unwrap_or_default());
+        let directory = place(&store, row["directory"].as_str().unwrap_or_default());
         let project = store.store.desktop_project(&directory)?;
         let mut info = json!({
-            "id": local,
+            "id": id,
             "projectID": project["id"],
-            "title": chat["title"],
+            "title": row["title"],
             "agent": created.get("agent").cloned().unwrap_or(json!("build")),
             "location": {"directory": directory.to_string_lossy().trim_start_matches(r"\\?\")},
-            "time": {"created": chat["createdAt"], "updated": chat["createdAt"]},
+            "time": {"created": row["createdAt"], "updated": row["createdAt"]},
             "cost": 0,
             "tokens": tokens(),
         });
         if created["model"].is_object() {
             info["model"] = created["model"].clone();
         }
-        let replay = local_events(&store, &local, &events)?;
-        let stored = store.store.desktop_replay(&local, Some(info), replay)?;
-        let local_seq = stored.last().and_then(|event| event["durable"]["seq"].as_u64());
+        let replay = local_events(&store, &events)?;
+        let stored = store.store.desktop_replay(&id, Some(info), replay)?;
+        let local_seq = stored
+            .last()
+            .and_then(|event| event["durable"]["seq"].as_u64());
         store.store.desktop_put_meta(
-            COPIES,
-            &local,
-            Some(&json!({"session":chat["session"],"device":chat["device"],"seq":last,"localSeq":local_seq})),
+            LINKS,
+            &id,
+            Some(&json!({"session":row["session"],"seq":last,"localSeq":local_seq})),
         )?;
         Ok(stored)
     })
@@ -311,27 +506,40 @@ async fn copy(engine: &Arc<Engine>, account: &str, chat: &Value) -> Result<()> {
     if let Some(created) = stored.into_iter().next() {
         engine.emit(created);
     }
-    Ok(())
+    Ok(Some(local))
 }
 
-/// Adds the newest events of another computer's chat to this computer's copy, unless the user has
-/// carried the copy on here or deleted it.
+/// Adds the owner's newest events to this computer's copy of a chat, unless the user deleted the
+/// copy here or wrote in it without taking it over (with sync off, say).
 async fn follow(
     engine: &Arc<Engine>,
     account: &str,
-    chat: &Value,
+    row: &Value,
     local: &str,
-    copy: &Value,
-    seq: u64,
+    link: Option<&Value>,
 ) -> Result<()> {
-    let have = copy["seq"].as_u64().unwrap_or(0);
-    if seq <= have {
-        return Ok(());
+    let link = match link {
+        Some(link) => link.clone(),
+        // A chat that started here and was then taken over elsewhere: its log matched the
+        // account's up to where this computer stopped uploading.
+        None => {
+            let (store, id) = (engine.clone(), local.to_owned());
+            let head = tokio::task::spawn_blocking(move || store.store.desktop_log_heads())
+                .await??
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let seq = head.min(row["seq"].as_u64().unwrap_or(0));
+            json!({"session":row["session"],"seq":seq,"localSeq":head})
+        }
+    };
+    if row["seq"].as_u64().unwrap_or(0) <= link["seq"].as_u64().unwrap_or(0) {
+        return engine.store.desktop_put_meta(LINKS, local, Some(&link));
     }
     let (store, id, after) = (
         engine.clone(),
         local.to_owned(),
-        copy["localSeq"].as_u64().unwrap_or(0),
+        link["localSeq"].as_u64().unwrap_or(0),
     );
     let (mine, deleted) = tokio::task::spawn_blocking(move || -> Result<(bool, bool)> {
         Ok((
@@ -343,27 +551,65 @@ async fn follow(
     if mine || deleted {
         return Ok(());
     }
-    let session = chat["session"].as_str().context("chat ID missing")?;
-    let events = settled(fetch(account, session, have).await?);
-    let Some(last) = events
+    catch_up_from(engine, account, row, local, link)
+        .await
+        .map(|_| ())
+}
+
+/// Brings this computer's copy of the chat in `row` up to the owner's last moment at rest, and
+/// returns the account event it now matches.
+async fn catch_up(engine: &Arc<Engine>, account: &str, row: &Value, local: &str) -> Result<u64> {
+    let link = match link(engine, local)? {
+        Some((_, link)) => link,
+        None => {
+            let (store, id) = (engine.clone(), local.to_owned());
+            let head = tokio::task::spawn_blocking(move || store.store.desktop_log_heads())
+                .await??
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            let seq = head.min(row["seq"].as_u64().unwrap_or(0));
+            json!({"session":row["session"],"seq":seq,"localSeq":head})
+        }
+    };
+    catch_up_from(engine, account, row, local, link).await
+}
+
+async fn catch_up_from(
+    engine: &Arc<Engine>,
+    account: &str,
+    row: &Value,
+    local: &str,
+    link: Value,
+) -> Result<u64> {
+    let have = link["seq"].as_u64().unwrap_or(0);
+    let session = row["session"].as_str().context("chat ID missing")?;
+    let events = if row["seq"].as_u64().unwrap_or(0) > have {
+        settled(fetch(account, session, have).await?)
+    } else {
+        Vec::new()
+    };
+    let last = events
         .last()
         .and_then(|event| event["durable"]["seq"].as_u64())
-    else {
-        return Ok(());
-    };
-    let (store, local, copy) = (engine.clone(), local.to_owned(), copy.clone());
+        .unwrap_or(have);
+    let (store, id) = (engine.clone(), local.to_owned());
     let stored = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
-        let replay = local_events(&store, &local, &events)?;
-        let stored = store.store.desktop_replay(&local, None, replay)?;
-        let mut copy = copy;
-        copy["seq"] = json!(last);
+        let replay = local_events(&store, &events)?;
+        let stored = if replay.is_empty() {
+            Vec::new()
+        } else {
+            store.store.desktop_replay(&id, None, replay)?
+        };
+        let mut link = link;
+        link["seq"] = json!(last);
         if let Some(seq) = stored
             .last()
             .and_then(|event| event["durable"]["seq"].as_u64())
         {
-            copy["localSeq"] = json!(seq);
+            link["localSeq"] = json!(seq);
         }
-        store.store.desktop_put_meta(COPIES, &local, Some(&copy))?;
+        store.store.desktop_put_meta(LINKS, &id, Some(&link))?;
         Ok(stored)
     })
     .await??;
@@ -372,7 +618,204 @@ async fn follow(
             engine.emit(event);
         }
     }
+    Ok(last)
+}
+
+/// Makes this computer the chat's owner, if the account is still at event `seq`.
+async fn take(
+    engine: &Arc<Engine>,
+    account: &str,
+    chat: &str,
+    seq: u64,
+    handoff: Option<&str>,
+) -> Result<bool> {
+    let answer = remote::call(
+        reqwest::Method::POST,
+        "chats/take",
+        Some(account.to_owned()),
+        json!({"session":chat,"device":device(engine)?,"name":device_name(),"seq":seq,"handoff":handoff}),
+    )
+    .await?;
+    Ok(answer["taken"] == true)
+}
+
+/// Runs the messages other computers sent here: takes each chat over once its copy here has
+/// caught up, records the message and starts the run.
+async fn handoffs(engine: &Arc<Engine>, account: &str) -> Result<()> {
+    let polled = remote::call(
+        reqwest::Method::POST,
+        "chats/poll",
+        Some(account.to_owned()),
+        json!({"device":device(engine)?,"name":device_name(),"platform":std::env::consts::OS}),
+    )
+    .await?;
+    for failed in polled["failed"].as_array().into_iter().flatten() {
+        if let Err(error) = report(engine, account, failed).await {
+            eprintln!("chat sync: {error:#}");
+        }
+    }
+    let waiting: Vec<Value> = serde_json::from_value(polled["waiting"].clone()).unwrap_or_default();
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let _sync = SYNC.lock().await;
+    let rows = listed(account).await?;
+    for handoff in waiting {
+        if let Err(error) = run_handoff(engine, account, &rows, &handoff).await {
+            let reason = format!("{error:#}");
+            eprintln!("chat sync: handoff: {reason}");
+            remote::call(
+                reqwest::Method::POST,
+                "chats/fail",
+                Some(account.to_owned()),
+                json!({"id":handoff["id"],"reason":reason}),
+            )
+            .await?;
+        }
+    }
     Ok(())
+}
+
+async fn run_handoff(
+    engine: &Arc<Engine>,
+    account: &str,
+    rows: &[Value],
+    handoff: &Value,
+) -> Result<()> {
+    let chat = handoff["session"].as_str().context("chat ID missing")?;
+    let row = rows
+        .iter()
+        .find(|row| row["session"] == chat)
+        .context("the chat is no longer in the account")?;
+    let local = match local_of(engine, chat)? {
+        Some(local) => local,
+        None => copy(engine, account, row)
+            .await?
+            .context("the chat had nothing to copy yet")?,
+    };
+    // A computer that can't use the chat's model would take the chat and then never run it.
+    engine
+        .resolve_provider(&local)
+        .with_context(|| format!("{} can't use this chat's model", device_name()))?;
+    let have = if row["device"] == device(engine)? {
+        row["seq"].as_u64().unwrap_or(0)
+    } else {
+        catch_up(engine, account, row, &local).await?
+    };
+    let id = handoff["id"].as_str().context("handoff ID missing")?;
+    if have != row["seq"].as_u64().unwrap_or(0)
+        || !take(engine, account, chat, have, Some(id)).await?
+    {
+        // The owner is still running it. Try again next tick, for a while.
+        if handoff["createdAt"].as_u64().unwrap_or(0) + HANDOFF_WAIT_MS < now() {
+            bail!("the chat was still running on {}", row["deviceName"]);
+        }
+        return Ok(());
+    }
+    let prompt = &handoff["prompt"];
+    let mut payload = json!({"text":prompt["text"]});
+    if prompt["metadata"].is_object() {
+        payload["metadata"] = prompt["metadata"].clone();
+    }
+    engine.record(
+        &local,
+        "session.inbox.enqueued",
+        json!({"inboxID":prompt["id"],"item":{"type":"user","payload":payload,"delivery":"steer"}}),
+    )?;
+    heat(&local);
+    tokio::spawn(engine.clone().wake(local));
+    Ok(())
+}
+
+/// Says in the chat that a message sent from here to another computer didn't run there, and why.
+async fn report(engine: &Arc<Engine>, account: &str, failed: &Value) -> Result<()> {
+    let chat = failed["session"].as_str().context("chat ID missing")?;
+    let Some(local) = local_of(engine, chat)? else {
+        return Ok(());
+    };
+    let name = target_name(account, failed["device"].as_str().unwrap_or_default())
+        .await
+        .unwrap_or_else(|| "The other computer".into());
+    let text = format!(
+        "{name} couldn't run your message ({}): {}",
+        failed["prompt"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(80)
+            .collect::<String>(),
+        failed["reason"].as_str().unwrap_or("no reason given"),
+    );
+    engine.record(
+        &local,
+        "session.synthetic",
+        json!({"text":text,"metadata":{"handoff":failed["id"]}}),
+    )?;
+    Ok(())
+}
+
+/// The local chat that holds account chat `chat`: its linked copy, or the chat itself.
+fn local_of(engine: &Engine, chat: &str) -> Result<Option<String>> {
+    if let Some((local, _)) = engine
+        .store
+        .desktop_meta_entries(LINKS)?
+        .into_iter()
+        .find(|(_, link)| link["session"] == chat)
+    {
+        return Ok(Some(local));
+    }
+    Ok(engine
+        .store
+        .desktop_head(chat)
+        .is_ok()
+        .then(|| chat.to_owned()))
+}
+
+/// The account chat and link of local chat `local`, when it's a linked copy.
+fn link(engine: &Engine, local: &str) -> Result<Option<(String, Value)>> {
+    Ok(engine
+        .store
+        .desktop_meta_value(LINKS, local)?
+        .and_then(|link| Some((link["session"].as_str()?.to_owned(), link))))
+}
+
+fn target(engine: &Engine, session: &str) -> Option<String> {
+    match engine.store.desktop_meta_value(TARGETS, session) {
+        Ok(Some(Value::String(target))) => Some(target),
+        _ => None,
+    }
+}
+
+async fn target_name(account: &str, target: &str) -> Option<String> {
+    let devices = remote::call(
+        reqwest::Method::POST,
+        "chats/devices",
+        Some(account.to_owned()),
+        json!({}),
+    )
+    .await
+    .ok()?;
+    devices
+        .as_array()?
+        .iter()
+        .find(|device| device["device"] == target)?["name"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn heat(session: &str) {
+    HOT_CHATS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(session.to_owned(), Instant::now());
+}
+
+fn hot() -> bool {
+    let mut chats = HOT_CHATS.lock().unwrap();
+    let chats = chats.get_or_insert_with(HashMap::new);
+    chats.retain(|_, at| at.elapsed() < HOT);
+    !chats.is_empty()
 }
 
 /// A chat's events after `after`, downloaded in as many requests as it takes.
@@ -427,19 +870,13 @@ fn settled(mut events: Vec<Value>) -> Vec<Value> {
     events
 }
 
-/// Other computers' events as this copy records them: message IDs get the copy's own ending, since
-/// a prompt's ID is unique on a computer, and a move goes to the matching folder here.
-fn local_events(
-    engine: &Engine,
-    local: &str,
-    events: &[Value],
-) -> Result<Vec<(String, Value, u64)>> {
-    let tag = &local[local.len().saturating_sub(6)..];
+/// Other computers' events as a local chat records them: a move goes to the matching folder here.
+fn local_events(engine: &Engine, events: &[Value]) -> Result<Vec<(String, Value, u64)>> {
     events
         .iter()
         .map(|event| {
             let kind = event["type"].as_str().unwrap_or_default().to_owned();
-            let mut data: Value = serde_json::from_str(&retag(&event["data"].to_string(), tag))?;
+            let mut data = event["data"].clone();
             if kind == "session.moved" {
                 let directory = place(
                     engine,
@@ -452,25 +889,6 @@ fn local_events(
             Ok((kind, data, event["created"].as_u64().unwrap_or_else(now)))
         })
         .collect()
-}
-
-/// `json` with every message ID string (`"msg_…"`) given the ending `tag`.
-fn retag(json: &str, tag: &str) -> String {
-    let mut out = String::with_capacity(json.len() + 64);
-    let mut rest = json;
-    while let Some(start) = rest.find("\"msg_") {
-        let value = &rest[start + 1..];
-        let length = value[4..]
-            .find(|c: char| !c.is_ascii_alphanumeric())
-            .map_or(value.len(), |end| end + 4);
-        out.push_str(&rest[..start + 1 + length]);
-        if value[length..].starts_with('"') {
-            out.push_str(tag);
-        }
-        rest = &value[length..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Where a chat held in `directory` on another computer lives here: the same folder if it exists,
@@ -562,15 +980,6 @@ mod tests {
         assert_eq!(kept.last().unwrap()["durable"]["seq"], 6);
     }
 
-    #[test]
-    fn message_ids_get_the_copys_ending_and_nothing_else_changes() {
-        let json = r#"{"inboxID":"msg_200e975f0000a8f7745735e149","text":"see msg_abc in the log","assistantMessageID":"msg_1"}"#;
-        assert_eq!(
-            retag(json, "c149ab"),
-            r#"{"inboxID":"msg_200e975f0000a8f7745735e149c149ab","text":"see msg_abc in the log","assistantMessageID":"msg_1c149ab"}"#
-        );
-    }
-
     /// Records a turn on `store` the way a run does: the prompt, the reply, and the run's end.
     fn turn(store: &crate::store::Store, id: &str, prompt: &str, message: &str, text: &str) {
         let append = |kind: &str, data: Value| store.desktop_append(id, kind, data).unwrap();
@@ -627,15 +1036,14 @@ mod tests {
         let first = log(0);
         let stored = mac
             .store
-            .desktop_replay(copy, Some(info), local_events(&mac, copy, &first).unwrap())
+            .desktop_replay(copy, Some(info), local_events(&mac, &first).unwrap())
             .unwrap();
         let seen = first.len() as u64;
 
-        // The original carries on; the copy takes only the new turn, and replaying the same chat
-        // twice on one computer must not collide on its prompt IDs.
+        // The original carries on; the copy takes only the new turn.
         turn(&pc.store, original, "msg_ccc", "msg_ddd", "Second answer");
         mac.store
-            .desktop_replay(copy, None, local_events(&mac, copy, &log(seen)).unwrap())
+            .desktop_replay(copy, None, local_events(&mac, &log(seen)).unwrap())
             .unwrap();
 
         let texts = |state: Value| -> Vec<String> {

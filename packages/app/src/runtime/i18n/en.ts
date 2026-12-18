@@ -835,6 +835,11 @@ export const dict = {
   "mic.unavailable": "This window can't use a microphone.",
   "mic.timeout": "The microphone didn't respond. Check that no other app is using it, then try again.",
   "mic.denied": "Cryzo can't use the microphone. Allow it in Windows Settings → Privacy & security → Microphone.",
+  "runOn.label": "Run on",
+  "runOn.here": "{{name}} (this computer)",
+  "runOn.offline": "{{name}} (off)",
+  "runOn.tooltip":
+    "Which of your computers runs your next message. The chat moves there, and its replies sync back here.",
   "settings.sync.title": "Sync chats across your computers",
   "settings.sync.description":
     "Keeps your chats in your Cryzo account, so they show up on every computer you sign in on, as in ChatGPT. New chats and those from the last 30 days sync. Turn it off to keep chats only on this computer.",

@@ -405,9 +405,10 @@ impl Store {
             if kind == "session.created" {
                 continue;
             }
+            // A message ID can already be known here, from an older copy of the same chat.
             if kind == "session.inbox.enqueued" {
                 tx.execute(
-                    "INSERT INTO desktop_prompt_owners(id,session_id) VALUES(?1,?2)",
+                    "INSERT OR IGNORE INTO desktop_prompt_owners(id,session_id) VALUES(?1,?2)",
                     params![data["inboxID"].as_str(), id],
                 )?;
             }

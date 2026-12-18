@@ -24,6 +24,7 @@ export async function cloudRequest(input: {
     | "events"
     | "analytics"
     | "sync"
+    | "sync/chat"
     | "apps/secrets"
     | "apps/secrets/set"
     | "apps/secrets/delete"

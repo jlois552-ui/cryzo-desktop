@@ -2181,6 +2181,14 @@ async fn prompt(
     if !inbox.starts_with("msg_") || inbox.len() > 120 {
         return Err(error("invalid prompt ID"));
     }
+    // A synced chat runs on the computer the user chose: here, after taking it over, or on another
+    // computer, which gets the message instead of this one recording it, and checks its own sign-in.
+    if let Some(forwarded) = crate::chat_sync::before_prompt(&engine, &session, &inbox, &input)
+        .await
+        .map_err(error)?
+    {
+        return Ok(Json(forwarded));
+    }
     // Reject before admission so the composer keeps the draft and opens Google sign-in.
     if engine.store.desktop_head(&session).map_err(error)?["info"]["model"]["providerID"] == "cryzo"
         && !crate::free_tier::signed_in(&engine).map_err(error)?
