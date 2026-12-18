@@ -270,7 +270,9 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
     let started = tokio::time::Instant::now();
     while started.elapsed() < Duration::from_secs(20) {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        // The pane may not exist yet, or still be on the page it showed before.
+        // The pane may not exist yet, or still be on the page it showed before. WebKit (macOS,
+        // Linux) can also fail a read while a page is still loading, such as a dev server's first
+        // compile.
         let Ok(state) = evaluate(&*pane, "[location.href, document.readyState]").await else {
             continue;
         };
@@ -287,9 +289,16 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
             return Ok(());
         }
     }
-    let href = evaluate(&*pane, "location.href")
-        .await
-        .context("the browser pane isn't showing, because this conversation isn't open in Cryzo on the computer; use the user's own browser with the desktop tools instead if desktop control is on, otherwise ask them to open this conversation there")?;
+    // Only a missing pane means the conversation isn't in view. Any other failure is reported as
+    // it is: the page may be on screen, and telling the agent the pane is gone made it give up on
+    // a page the user could see.
+    let href = evaluate(&*pane, "location.href").await.map_err(|error| {
+        if error.to_string().contains("isn't open") {
+            anyhow::anyhow!("the browser pane isn't showing, because this conversation isn't open in Cryzo on the computer; use the user's own browser with the desktop tools instead if desktop control is on, otherwise ask them to open this conversation there")
+        } else {
+            anyhow::anyhow!("{url} may be open in the browser pane, but Cryzo couldn't read the page yet ({error:#}). A dev server's first load can take a while: try page_read again shortly, and don't tell the user the pane is unavailable")
+        }
+    })?;
     if !href.as_str().is_some_and(|href| href.starts_with("http")) {
         return Err(load_error(&*pane, url).await);
     }

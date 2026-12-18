@@ -24,6 +24,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
     let import = crate::session_import::router(engine.clone());
     let mcp = crate::mcp::router(engine.clone());
     let analytics = crate::analytics::router(engine.clone());
+    let chat_sync = crate::chat_sync::router(engine.clone());
     Router::new()
         .route("/api/info", get(info))
         .route("/api/location", get(location))
@@ -65,6 +66,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .merge(crate::starter::router())
         .merge(crate::voice::router())
         .merge(analytics)
+        .merge(chat_sync)
         // A route this engine lacks answers with an error the app can read. A bare 404 has no body,
         // which the app's client reports as "UnsupportedContentType"; that is what the phone showed
         // when its app was newer than the engine on the computer.

@@ -345,6 +345,7 @@ fn main() {
                 );
                 engine.refresh_catalog();
                 engine.split_old_sessions();
+                cryzo_engine::chat_sync::start(&engine);
             });
             let host = tauri::async_runtime::block_on(DesktopHost::start(
                 &directory,

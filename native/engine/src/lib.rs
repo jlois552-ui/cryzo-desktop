@@ -1,6 +1,7 @@
 pub mod addons;
 pub mod analytics;
 pub mod catalog;
+pub mod chat_sync;
 pub mod chatgpt;
 pub mod claude_code;
 pub mod cloud;

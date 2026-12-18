@@ -897,6 +897,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cryzo-desktop-control",
+ "flate2",
  "futures-util",
  "http-body-util",
  "ignore",

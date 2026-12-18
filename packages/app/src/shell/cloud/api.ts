@@ -23,6 +23,7 @@ export async function cloudRequest(input: {
     | "transcribe"
     | "events"
     | "analytics"
+    | "sync"
     | "apps/secrets"
     | "apps/secrets/set"
     | "apps/secrets/delete"

@@ -24,6 +24,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 portable-pty = "0.9"
 sha2 = "0.10"
 base64 = "0.22"
+flate2 = "1"
 cryzo-desktop-control = { path = "../desktop-control" }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tower = { version = "0.5", features = ["util"] }

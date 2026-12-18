@@ -28,6 +28,7 @@ import { DialogImportConversations, importRequest } from "@/new-session/import-d
 import { ServerProvider } from "@/runtime/server/current"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { analyticsEnabled } from "@/runtime/analytics"
+import { cloudRequest } from "@/shell/cloud/api"
 
 const AutoApprovePermissionsSetting: Component = () => {
   const language = useLanguage()
@@ -70,6 +71,41 @@ const AnalyticsSetting: Component<{ server: ServerConnection.Any }> = (props) =>
           onChange={(checked) => {
             mutate(checked)
             void analyticsEnabled(server(), platform, checked).then(mutate, () => mutate(!checked))
+          }}
+        />
+      </div>
+    </SettingsRow>
+  )
+}
+
+const ChatSyncSetting: Component<{ server: ServerConnection.Any }> = (props) => {
+  const language = useLanguage()
+  const platform = usePlatform()
+  // The engine keeps the choice and syncs in the background while the user is signed in.
+  const request = (enabled?: boolean) =>
+    cloudRequest({
+      url: props.server.http.url,
+      password: props.server.http.password,
+      platform,
+      directory: "",
+      path: "sync",
+      body: enabled === undefined ? {} : { enabled },
+      fallback: "",
+    }).then((data) => data.enabled === true)
+  const [enabled, { mutate }] = createResource(
+    () => props.server,
+    () => request().catch(() => true),
+    { initialValue: true },
+  )
+
+  return (
+    <SettingsRow title={language.t("settings.sync.title")} description={language.t("settings.sync.description")}>
+      <div data-action="settings-chat-sync">
+        <Switch
+          checked={enabled()}
+          onChange={(checked) => {
+            mutate(checked)
+            void request(checked).then(mutate, () => mutate(!checked))
           }}
         />
       </div>
@@ -323,6 +359,8 @@ export const SettingsGeneral: Component<{ server?: ServerConnection.Any }> = (pr
         </SettingsRow>
 
         <FollowUpBehaviorSetting />
+
+        <Show when={props.server}>{(server) => <ChatSyncSetting server={server()} />}</Show>
 
         <Show when={props.server}>{(server) => <AnalyticsSetting server={server()} />}</Show>
 

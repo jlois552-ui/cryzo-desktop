@@ -301,6 +301,150 @@ impl Store {
         tx.commit()?;
         Ok(event)
     }
+    /// The number of the newest event in each session's log.
+    pub fn desktop_log_heads(&self) -> Result<std::collections::HashMap<String, u64>> {
+        let db = self.0.lock().unwrap();
+        let mut query =
+            db.prepare("SELECT session_id, MAX(seq) FROM desktop_log GROUP BY session_id")?;
+        query
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))?
+            .map(|row| Ok(row?))
+            .collect()
+    }
+    /// A session's events after `after`, as stored, up to about `bytes` of JSON but at least one.
+    pub fn desktop_log_raw(
+        &self,
+        id: &str,
+        after: u64,
+        bytes: usize,
+    ) -> Result<Vec<(u64, String)>> {
+        let db = self.0.lock().unwrap();
+        let mut query = db.prepare(
+            "SELECT seq, data FROM desktop_log WHERE session_id=?1 AND seq>?2 ORDER BY seq",
+        )?;
+        let mut rows = query.query(params![id, after])?;
+        let (mut events, mut size) = (Vec::new(), 0);
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(1)?;
+            size += data.len();
+            events.push((row.get(0)?, data));
+            if size >= bytes {
+                break;
+            }
+        }
+        Ok(events)
+    }
+    /// Whether the user sent a message in session `id` after its event `after`.
+    pub fn desktop_prompted_after(&self, id: &str, after: u64) -> Result<bool> {
+        let db = self.0.lock().unwrap();
+        Ok(db
+            .query_row(
+                "SELECT 1 FROM desktop_log WHERE session_id=?1 AND seq>?2 AND json_extract(data,'$.type')='session.inbox.enqueued' LIMIT 1",
+                params![id, after],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+    /// Adds events recorded on another computer to this computer's copy of that chat, with their
+    /// original times, creating the copy first when `info` is given. Returns the events as stored.
+    pub fn desktop_replay(
+        &self,
+        id: &str,
+        info: Option<Value>,
+        events: Vec<(String, Value, u64)>,
+    ) -> Result<Vec<Value>> {
+        let mut db = self.0.lock().unwrap();
+        if info.is_none() {
+            ready(&mut db, id)?;
+        }
+        let tx = db.transaction()?;
+        let mut stored = Vec::new();
+        let (mut state, loaded) = match info {
+            Some(info) => {
+                tx.execute(
+                    "INSERT INTO sessions(id,directory,title) VALUES(?1,?2,?3)",
+                    params![
+                        id,
+                        info["location"]["directory"].as_str(),
+                        info["title"].as_str().unwrap_or("New session")
+                    ],
+                )?;
+                let mut data = info.clone();
+                data["sessionID"] = json!(id);
+                data["slug"] = json!(id);
+                data["version"] = json!(env!("CARGO_PKG_VERSION"));
+                for key in ["id", "time", "cost", "tokens", "outcome"] {
+                    data.as_object_mut().unwrap().remove(key);
+                }
+                let created = info["time"]["created"].as_u64().unwrap_or_else(now);
+                stored.push(log_at(&tx, id, "session.created", data, created)?);
+                (
+                    json!({"info":info,"messages":[],"inbox":[],"forms":[],"status":"idle"}),
+                    Vec::new(),
+                )
+            }
+            None => {
+                let mut state = head(&tx, id)?;
+                let rows = tx
+                    .prepare(
+                        "SELECT idx,data FROM desktop_message WHERE session_id=?1 ORDER BY idx",
+                    )?
+                    .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                state["messages"] = rows
+                    .iter()
+                    .map(|(_, raw)| serde_json::from_str(raw))
+                    .collect::<serde_json::Result<Vec<Value>>>()?
+                    .into();
+                (state, rows.into_iter().map(|(idx, _)| idx).collect())
+            }
+        };
+        let mut truncated = false;
+        for (kind, mut data, at) in events {
+            if kind == "session.created" {
+                continue;
+            }
+            if kind == "session.inbox.enqueued" {
+                tx.execute(
+                    "INSERT INTO desktop_prompt_owners(id,session_id) VALUES(?1,?2)",
+                    params![data["inboxID"].as_str(), id],
+                )?;
+            }
+            // The other computer deleted the rewound messages before recording the commit.
+            if kind == "session.revert.committed"
+                && let Some(message) = state["info"]["revert"]["messageID"]
+                    .as_str()
+                    .map(str::to_owned)
+            {
+                let messages = state["messages"].as_array_mut().unwrap();
+                if let Some(cut) = messages.iter().position(|item| item["id"] == message) {
+                    messages.truncate(cut);
+                    truncated = true;
+                }
+            }
+            data["sessionID"] = json!(id);
+            let event = log_at(&tx, id, &kind, data, at)?;
+            project(&mut state, &event)?;
+            stored.push(event);
+        }
+        tx.execute(
+            "UPDATE sessions SET title=?2,status=?3 WHERE id=?1",
+            params![
+                id,
+                state["info"]["title"].as_str().unwrap_or("New session"),
+                state["status"].as_str()
+            ],
+        )?;
+        if truncated {
+            tx.execute("DELETE FROM desktop_message WHERE session_id=?1", [id])?;
+            save(&tx, id, state, &[])?;
+        } else {
+            save(&tx, id, state, &loaded)?;
+        }
+        tx.commit()?;
+        Ok(stored)
+    }
     pub fn desktop_log(&self, id: &str, after: u64) -> Result<Vec<Value>> {
         let db = self.0.lock().unwrap();
         let mut query = db.prepare(

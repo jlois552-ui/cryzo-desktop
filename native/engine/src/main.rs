@@ -28,6 +28,7 @@ async fn main() -> Result<()> {
     let engine = Arc::new(Engine::open(&directory.join("cryzo.sqlite"))?);
     engine.refresh_catalog();
     engine.split_old_sessions();
+    cryzo_engine::chat_sync::start(&engine);
     // Bind only loopback on an ephemeral port. Never expose local filesystem APIs on the LAN.
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     let token = Uuid::new_v4().to_string();
