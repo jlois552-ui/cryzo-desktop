@@ -61,9 +61,11 @@ See the [desktop quickstart](native/README.md#run). Cryzo combines a [Rust engin
 ### Privacy
 
 Your files stay on your computer; the model you choose sees your prompts and the files the agent reads
-for them. Keys and sign-ins live in your system's credential store. Usage analytics never include your
-messages, code, file names or links, and you can turn them off in Settings. See [SECURITY.md](SECURITY.md)
-to report a problem.
+for them. Keys and sign-ins live in your system's credential store. If you sign in to Cryzo, your chats are
+stored on our servers so they show up on all your computers. They can include parts of your files, and you can
+turn chat sync off in Settings. Usage analytics never include your messages, code, file names or links, and you
+can turn them off too. See the [privacy policy](https://cryzo.dev/privacy) and [SECURITY.md](SECURITY.md) to
+report a problem.
 
 ### License
 
