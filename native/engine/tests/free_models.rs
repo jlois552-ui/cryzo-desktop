@@ -110,7 +110,7 @@ async fn free_models_are_listed_before_sign_in_and_prompting_them_asks_for_it() 
     .await;
     assert_eq!(status, 400);
     assert_eq!(error["_tag"], "InvalidRequestError");
-    assert_eq!(error["kind"], "cryzo_sign_in");
+    assert_eq!(error["kind"], "cryzo_sign_in", "{error}");
     // Rejected before admission: nothing waits to run after a later sign-in.
     assert_eq!(
         engine.store.desktop_state("ses_free").unwrap()["inbox"],

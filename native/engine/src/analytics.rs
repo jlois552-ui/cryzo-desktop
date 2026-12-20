@@ -51,15 +51,18 @@ pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
     let marker = directory.join("diagnostics-panic");
     if let Ok(previous) = std::fs::read_to_string(&marker) {
         let _ = std::fs::remove_file(&marker);
-        if !previous.is_empty()
-            && previous.len() <= 32
-            && previous.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        // The release, then, since 0.3.9, the line of code that panicked.
+        let (release, place) = previous.split_once('\n').unwrap_or((&previous, ""));
+        if !release.is_empty()
+            && release.len() <= 32
+            && release.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         {
-            track(
-                engine,
-                "desktop_error",
-                json!({"error":"native_panic","platform":std::env::consts::OS,"version":previous}),
-            );
+            let mut properties =
+                json!({"error":"native_panic","platform":std::env::consts::OS,"version":release});
+            if !place.is_empty() {
+                properties["message"] = json!(format!("panicked at {place}"));
+            }
+            track(engine, "desktop_error", properties);
         }
     }
     track(
@@ -72,12 +75,36 @@ pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
         }),
     );
     let previous_hook = std::panic::take_hook();
+    let details = directory.join("last-panic.txt");
     std::panic::set_hook(Box::new(move |info| {
-        // Panic hooks can run while a store lock is held. The marker contains only the release,
-        // and consent is checked before it can ever leave this computer on the next start.
-        let _ = std::fs::write(&marker, &version);
+        // Panic hooks can run while a store lock is held. The marker contains only the release and a
+        // line of code, and consent is checked before it can ever leave this computer on the next
+        // start. The panic's own words can quote what it was working on, so they stay here.
+        let place = info
+            .location()
+            .map(|at| code_place(at.file(), at.line()))
+            .unwrap_or_default();
+        let _ = std::fs::write(&marker, format!("{version}\n{place}"));
+        let _ = std::fs::write(
+            &details,
+            format!(
+                "Cryzo {version}\n{info}\n\n{}",
+                std::backtrace::Backtrace::force_capture()
+            ),
+        );
         previous_hook(info);
     }));
+}
+
+/// A source line without the folders of the computer that built it: the crate or folder, then the file.
+fn code_place(file: &str, line: u32) -> String {
+    let file = file.replace('\\', "/");
+    let parts: Vec<_> = file.split('/').collect();
+    let from = parts
+        .iter()
+        .rposition(|part| *part == "src")
+        .map_or(parts.len().saturating_sub(1), |src| src.saturating_sub(1));
+    format!("{}:{line}", parts[from..].join("/"))
 }
 
 pub fn renderer_error(engine: &Engine) {
@@ -222,6 +249,12 @@ pub fn error_kind(message: &str) -> &'static str {
         ("http 5", "provider_down"),
         ("temporarily unavailable", "provider_down"),
         ("timed out", "provider_timeout"),
+        ("stopped responding", "model_stalled"),
+        ("cut off before it finished", "answer_cut"),
+        ("dropped while the model was answering", "answer_cut"),
+        ("before a response arrived", "answer_cut"),
+        ("one generation at a time", "model_busy"),
+        ("free service busy", "model_busy"),
         ("could not connect", "provider_connection"),
         ("connection ended", "provider_connection"),
     ]
@@ -232,7 +265,7 @@ pub fn error_kind(message: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{error_kind, tool_kind};
+    use super::{code_place, error_kind, tool_kind};
 
     #[test]
     fn tools_count_by_kind_without_server_chosen_names() {
@@ -240,6 +273,22 @@ mod tests {
         assert_eq!(tool_kind("page_read"), "page");
         assert_eq!(tool_kind("publish"), "publish");
         assert_eq!(tool_kind("mcp__Acme_Secret_Project__lookup"), "mcp");
+    }
+
+    #[test]
+    fn a_panic_names_its_line_without_the_build_folders() {
+        assert_eq!(
+            code_place("engine\\src\\chat_sync.rs", 815),
+            "engine/src/chat_sync.rs:815"
+        );
+        assert_eq!(
+            code_place(
+                "C:\\Users\\someone\\.cargo\\registry\\src\\index-1\\tokio-1.48.0\\src\\time\\sleep.rs",
+                9
+            ),
+            "tokio-1.48.0/src/time/sleep.rs:9"
+        );
+        assert_eq!(code_place("/home/someone/build.rs", 3), "build.rs:3");
     }
 
     #[test]
@@ -255,6 +304,14 @@ mod tests {
         assert_eq!(
             error_kind("The ChatGPT user has reached their Subscription Sharing usage limit."),
             "subscription_limit"
+        );
+        assert_eq!(
+            error_kind("The model's answer was cut off before it finished. Try again."),
+            "answer_cut"
+        );
+        assert_eq!(
+            error_kind("the model stopped responding for 150 seconds, so this step was stopped"),
+            "model_stalled"
         );
         assert_eq!(error_kind("something new"), "other");
     }

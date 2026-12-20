@@ -36,6 +36,8 @@ const BATCH: usize = 2 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(5);
 /// How often it syncs every chat otherwise.
 const EVERY: Duration = Duration::from_secs(30);
+/// How long a message waits to learn which computer its chat lives on.
+const LOOKUP: Duration = Duration::from_secs(3);
 /// How long a chat that was just handed over syncs every tick.
 const HOT: Duration = Duration::from_secs(600);
 /// A handoff that can't start in this long is given up, with a reason the sender sees.
@@ -174,12 +176,16 @@ pub async fn before_prompt(
     let me = device(engine)?;
     let target = target(engine, session).unwrap_or_else(|| me.clone());
     let chat = link(engine, session)?.map_or(session.to_owned(), |link| link.0);
-    let _sync = SYNC.lock().await;
-    let Some(row) = listed(&account)
-        .await?
-        .into_iter()
-        .find(|row| row["session"] == chat)
-    else {
+    // Only a chat that lives on another computer needs the account: sending a message here must
+    // work without the internet, on a local model say, and never wait for a long sync to finish.
+    let chats = match tokio::time::timeout(LOOKUP, listed(&account)).await {
+        Ok(Ok(chats)) => chats,
+        _ if target == me => return Ok(None),
+        _ => bail!(
+            "Cryzo couldn't reach your other computer. Check the internet connection, or set Run on to this computer."
+        ),
+    };
+    let Some(row) = chats.into_iter().find(|row| row["session"] == chat) else {
         if target != me {
             bail!(
                 "This chat hasn't synced yet, so it can't run on another computer. Try again in a moment."
@@ -230,7 +236,19 @@ pub async fn before_prompt(
     if row["device"] == me {
         return Ok(None);
     }
-    // Carry on here: catch up on what the owner wrote, then take the chat over.
+    // Carry on here: catch up on what the owner wrote, then take the chat over. A sync under way may
+    // be bringing in the same events, so this waits for it and looks again.
+    let _sync = SYNC.lock().await;
+    let Some(row) = listed(&account)
+        .await?
+        .into_iter()
+        .find(|row| row["session"] == chat)
+    else {
+        return Ok(None);
+    };
+    if row["device"] == me {
+        return Ok(None);
+    }
     let local = session.to_owned();
     let have = catch_up(engine, &account, &row, &local).await?;
     let seq = row["seq"].as_u64().unwrap_or(0);

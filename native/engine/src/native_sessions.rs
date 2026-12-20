@@ -336,6 +336,8 @@ impl Engine {
                         .iter()
                         .filter(|c| c["type"] == "text")
                         .filter_map(|c| c["text"].as_str())
+                        // Left empty when a step broke and started over.
+                        .filter(|text| !text.is_empty())
                         .collect::<Vec<_>>()
                         .join("\n");
                     // Restore tool exchanges together with their assistant turn.
@@ -548,20 +550,50 @@ impl Engine {
             } else {
                 (provider.endpoint.as_str(), provider.secret.clone())
             };
-            let (send, mut receive) = mpsc::channel(64);
-            let generation =
-                provider::completion_events(endpoint, &secret, request, send, cancel.clone());
-            tokio::pin!(generation);
             let mut parts = StreamParts::default();
+            let mut waits = RETRY_AFTER.into_iter().enumerate();
             let result = loop {
+                let (send, mut receive) = mpsc::channel(64);
+                let generation = provider::completion_events(
+                    endpoint,
+                    &secret,
+                    request.clone(),
+                    send,
+                    cancel.clone(),
+                );
+                tokio::pin!(generation);
+                let result = loop {
+                    tokio::select! {
+                        delta=receive.recv()=>if let Some(delta)=delta { self.stream_delta(session,&message,delta,&mut parts)?; },
+                        result=&mut generation=>break result,
+                    }
+                };
+                while let Ok(delta) = receive.try_recv() {
+                    self.stream_delta(session, &message, delta, &mut parts)?;
+                }
+                let Some(error) = result
+                    .as_ref()
+                    .err()
+                    .filter(|error| error.is::<provider::Broken>())
+                else {
+                    break result;
+                };
+                let Some((attempt, wait)) = waits.next() else {
+                    break result;
+                };
+                self.retry_step(session, &message, &mut parts, attempt + 1, wait, error)?;
                 tokio::select! {
-                    delta=receive.recv()=>if let Some(delta)=delta { self.stream_delta(session,&message,delta,&mut parts)?; },
-                    result=&mut generation=>break result,
+                    _ = cancel.cancelled() => break Err(anyhow::anyhow!("generation interrupted")),
+                    _ = tokio::time::sleep(wait) => {}
+                }
+                // These two only tell an open window, so they aren't in the conversation's log, which
+                // older releases also read when chats sync.
+                self.emit(crate::desktop_api::event("session.step.started",json!({"sessionID":session,"assistantMessageID":message,"agent":agent,"model":provider.model,"started":now()})));
+                // The gateway runs each step ID once.
+                if provider_id == "cryzo" {
+                    request["cryzo_step_id"] = json!(id("msg"));
                 }
             };
-            while let Ok(delta) = receive.try_recv() {
-                self.stream_delta(session, &message, delta, &mut parts)?;
-            }
             let native = result
                 .as_ref()
                 .ok()
@@ -867,6 +899,34 @@ impl Engine {
         )
         .await
     }
+    /// Clears what a broken step had written so far, since it starts over, and shows that it will.
+    fn retry_step(
+        &self,
+        session: &str,
+        message: &str,
+        parts: &mut StreamParts,
+        attempt: usize,
+        wait: std::time::Duration,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        for (kind, ordinal) in [
+            ("session.text.ended", parts.text_ordinal.take()),
+            ("session.reasoning.ended", parts.reasoning_ordinal.take()),
+        ] {
+            if let Some(ordinal) = ordinal {
+                self.record(
+                    session,
+                    kind,
+                    json!({"assistantMessageID":message,"ordinal":ordinal,"text":""}),
+                )?;
+            }
+        }
+        parts.text.clear();
+        parts.reasoning.clear();
+        self.emit(crate::desktop_api::event("session.retry.scheduled",json!({"sessionID":session,"assistantMessageID":message,"attempt":attempt,"at":now() + wait.as_millis() as u64,"error":{"type":"ProviderError","message":error.to_string()}})));
+        Ok(())
+    }
+
     pub(crate) fn stream_delta(
         &self,
         session: &str,
@@ -1764,6 +1824,12 @@ fn keep_recent_images(conversation: &mut [Value], keep: usize) {
 
 /// Model calls in one run before Cryzo pauses it as a runaway loop.
 const MAX_STEPS: usize = 500;
+
+/// How long to wait before each retry of a model step that broke (provider::Broken).
+const RETRY_AFTER: [std::time::Duration; 2] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(10),
+];
 
 fn tool_definitions(
     plan: bool,

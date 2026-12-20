@@ -326,3 +326,130 @@ async fn native_pty_runs_a_process_and_tickets_cannot_be_reused() {
     pty.update(&json!({"size":{"rows":32,"cols":100}})).unwrap();
     engine.ptys.remove(id, temp.path()).unwrap();
 }
+
+/// Answers the given way on each model call in turn, the last way from then on.
+async fn flaky(replies: &'static [&'static str]) -> (String, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let step = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let part = |text: &str, finish: Value| {
+                    format!(
+                        "data: {}\n\n",
+                        json!({"choices":[{"delta":{"content":text},"finish_reason":finish}]})
+                    )
+                };
+                let (status, body) = match replies[step.min(replies.len() - 1)] {
+                    "cut" => (200, part("Half an ans", Value::Null)),
+                    "down" => (503, String::new()),
+                    "refused" => (400, String::new()),
+                    _ => (
+                        200,
+                        part("The whole answer.", json!("stop")) + "data: [DONE]\n\n",
+                    ),
+                };
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    [("content-type", "text/event-stream")],
+                    body,
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, calls)
+}
+
+async fn run(url: &str) -> (Value, Vec<Value>) {
+    let temp = tempfile::tempdir().unwrap();
+    let engine = engine(temp.path(), url);
+    let mut live = engine.subscribe_events();
+    let app = router(engine.clone(), "native-test".into());
+    let id = admitted(&app, temp.path()).await;
+    engine
+        .clone()
+        .start_session(
+            id.clone(),
+            ResolvedProvider {
+                endpoint: url.into(),
+                secret: "fixture-secret".into(),
+                model: json!({"providerID":"fixture","id":"fixture-model"}),
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        while engine.store.desktop_head(&id).unwrap()["status"] != "idle" {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut events = Vec::new();
+    while let Ok(event) = live.try_recv() {
+        events.push(event);
+    }
+    // Other computers, some on older releases, replay this log: no event they don't know.
+    assert!(
+        !engine
+            .store
+            .desktop_log(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|event| event["type"] == "session.retry.scheduled")
+    );
+    (engine.store.desktop_state(&id).unwrap(), events)
+}
+
+#[tokio::test]
+async fn an_answer_that_is_cut_off_starts_over_by_itself() {
+    let (url, calls) = flaky(&["cut", "down", "whole"]).await;
+    let (state, events) = run(&url).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(state["info"]["outcome"], "succeeded");
+    let answers: Vec<_> = state["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["type"] == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0]["error"].is_null());
+    let text: String = answers[0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    assert_eq!(text, "The whole answer.");
+    let retries: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "session.retry.scheduled")
+        .map(|event| event["data"]["attempt"].clone())
+        .collect();
+    assert_eq!(retries, vec![json!(1), json!(2)]);
+}
+
+#[tokio::test]
+async fn a_refusal_or_a_lasting_outage_still_ends_the_run() {
+    let (url, calls) = flaky(&["refused"]).await;
+    let (state, _) = run(&url).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(state["info"]["outcome"], "failed");
+    let (url, calls) = flaky(&["cut"]).await;
+    let (state, _) = run(&url).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(state["info"]["outcome"], "failed");
+    let last = state["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        last["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cut off before it finished")
+    );
+}

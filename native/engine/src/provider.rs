@@ -11,6 +11,24 @@ use url::Url;
 /// models stream their thinking as they go, so a healthy stream is never quiet this long.
 const STALL: Duration = Duration::from_secs(150);
 
+/// A model step that broke before its answer was complete, through no choice of the user's: the
+/// connection dropped, the model went quiet, or the provider was down or busy. Nothing the model
+/// asked for has run yet, so the step can be tried again.
+#[derive(Debug)]
+pub struct Broken(String);
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Broken {}
+
+fn broken(message: impl Into<String>) -> anyhow::Error {
+    Broken(message.into()).into()
+}
+
 // Pool connections across model steps. Credentials belong to individual requests.
 static CLIENT: OnceCell<reqwest::Client> = OnceCell::const_new();
 
@@ -45,7 +63,9 @@ async fn send_request(
             if error.is_timeout() {
                 bail!("Timed out waiting for the provider to respond. Try again.");
             }
-            bail!("The provider connection ended before a response arrived. Try again.");
+            return Err(broken(
+                "The provider connection ended before a response arrived. Try again.",
+            ));
         }
         let (reason, retry) = connection_failure(&error);
         let elapsed = start.elapsed();
@@ -306,16 +326,27 @@ pub async fn completion_events(
         if gateway {
             let data = response.json::<Value>().await.unwrap_or(Value::Null);
             if let Some(message) = data["error"].as_str().and_then(gateway_refusal) {
+                // "One generation at a time" can be the gateway still letting go of the step that broke.
+                if status.is_server_error()
+                    || message == "one generation at a time"
+                    || message == "free service busy; retry shortly"
+                {
+                    return Err(broken(message));
+                }
                 bail!("{message}")
             }
         }
-        bail!(
+        let message = format!(
             "provider returned HTTP {}{}",
             status,
             retry
                 .map(|v| format!("; retry after {v} seconds"))
                 .unwrap_or_default()
         );
+        if status.is_server_error() {
+            return Err(broken(message));
+        }
+        bail!("{message}");
     }
     let content_type = response
         .headers()
@@ -356,14 +387,17 @@ pub async fn completion_events(
         let next = tokio::select! {
             _ = cancel.cancelled() => bail!("generation interrupted"),
             next = tokio::time::timeout_at(last_event + STALL, stream.next()) => next.map_err(|_| {
-                anyhow::anyhow!(
+                broken(format!(
                     "the model stopped responding for {} seconds, so this step was stopped; try again",
                     STALL.as_secs()
-                )
+                ))
             })?,
         };
         let Some(chunk) = next else { break };
-        let events = decoder.push(&chunk?)?;
+        let chunk = chunk.map_err(|_| {
+            broken("The connection dropped while the model was answering. Try again.")
+        })?;
+        let events = decoder.push(&chunk)?;
         if !events.is_empty() {
             last_event = tokio::time::Instant::now();
         }
@@ -444,7 +478,11 @@ pub async fn completion_events(
             }
         }
     }
-    ensure!(finished, "provider stream ended before completion");
+    if !finished {
+        return Err(broken(
+            "The model's answer was cut off before it finished. Try again.",
+        ));
+    }
     let calls = calls.into_values().collect::<Vec<_>>();
     ensure!(
         calls
@@ -509,7 +547,13 @@ fn gateway_refusal(message: &str) -> Option<String> {
     }
     if message.starts_with("daily limit reached") {
         return Some(format!(
-            "You've used today's 5 Cryzo Free messages. More arrive at 00:00 UTC. {ELSEWHERE}"
+            "You've used today's 5 Cryzo Free messages. More arrive in {}. {ELSEWHERE}",
+            until_midnight(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+            )
         ));
     }
     if message.starts_with("You're out of Cryzo credits") {
@@ -542,6 +586,14 @@ fn gateway_refusal(message: &str) -> Option<String> {
     ]
     .contains(&message)
     .then(|| message.to_owned())
+}
+
+/// The wait until the free messages reset, at 00:00 UTC, in words that need no time zone.
+fn until_midnight(now: u64) -> String {
+    match (86_400 - now % 86_400).div_ceil(3_600) {
+        1 => "less than an hour".to_owned(),
+        hours => format!("about {hours} hours"),
+    }
 }
 
 #[cfg(test)]
@@ -667,6 +719,11 @@ mod tests {
         assert!(message.contains("reset on the 1st") && message.contains("pick another model"));
         let daily = gateway_refusal("daily limit reached; resets at 00:00 UTC").unwrap();
         assert!(daily.contains("today's 5 Cryzo Free messages"));
+        assert!(!daily.contains("UTC"), "{daily}");
+        // 18:58 UTC, 23:30 UTC and midnight itself.
+        assert_eq!(until_midnight(18 * 3_600 + 58 * 60), "about 6 hours");
+        assert_eq!(until_midnight(23 * 3_600 + 1_800), "less than an hour");
+        assert_eq!(until_midnight(0), "about 24 hours");
         let steps =
             gateway_refusal("free message step limit reached; send a new message to continue")
                 .unwrap();
