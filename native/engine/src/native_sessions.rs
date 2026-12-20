@@ -37,6 +37,8 @@ pub struct PendingForm {
     pub reply: oneshot::Sender<std::result::Result<Value, Option<String>>>,
 }
 
+/// The kind of error a step the user stopped ends with. The chat shows it as a quiet line.
+pub(crate) const INTERRUPTED: &str = "Interrupted";
 /// The option that ends plan mode: the run that asked finishes, and the next one builds.
 const START_BUILDING: &str = "Start building";
 #[derive(Clone)]
@@ -130,6 +132,13 @@ impl Engine {
             return Err(error);
         }
         let engine = self.clone();
+        // Starting Claude Code takes seconds, so a Claude plan's chats are named beside the answer.
+        if resolved.model["providerID"] == "anthropic"
+            && crate::claude_code::connection(self.as_ref()).is_ok_and(|plan| plan.is_some())
+        {
+            let (engine, session) = (engine.clone(), session.clone());
+            tokio::spawn(async move { engine.name_claude_chat(&session).await });
+        }
         tokio::spawn(async move {
             // A new message lets desktop control act again after a Stop in the previous turn.
             engine.desktop_turn(true).await;
@@ -175,6 +184,7 @@ impl Engine {
                     continue;
                 }
                 let (kind, data) = if cancel.is_cancelled() {
+                    let _ = engine.mark_interrupted(&session);
                     ("session.execution.interrupted", json!({"reason":"user"}))
                 } else if let Err(error) = outcome {
                     (
@@ -199,6 +209,20 @@ impl Engine {
             }
             engine.desktop_turn(false).await;
         });
+        Ok(())
+    }
+
+    /// Notes on the last reply that the user stopped it, where the chat shows its "Stopped" line:
+    /// not every stop happens while a step is writing.
+    fn mark_interrupted(&self, session: &str) -> Result<()> {
+        let state = self.store.desktop_state(session)?;
+        if let Some(last) = state["messages"]
+            .as_array()
+            .and_then(|messages| messages.last())
+            .filter(|last| last["type"] == "assistant" && last["error"].is_null())
+        {
+            self.record(session, "session.step.failed", json!({"assistantMessageID":last["id"],"error":{"type":INTERRUPTED,"message":"generation interrupted"}}))?;
+        }
         Ok(())
     }
 
@@ -487,7 +511,8 @@ impl Engine {
         // and the user ends one with Stop or redirects it with a message.
         let initial = workspace.root().to_path_buf();
         let mut context_notice = false;
-        for _ in 0..MAX_STEPS {
+        for step in 0..MAX_STEPS {
+            let first = step == 0;
             ensure!(!cancel.is_cancelled(), "generation interrupted");
             let pending = self.store.desktop_head(session)?["inbox"]
                 .as_array()
@@ -621,7 +646,7 @@ impl Engine {
             let completed = match result {
                 Ok(result) => result,
                 Err(error) => {
-                    self.record(session,"session.step.failed",json!({"assistantMessageID":message,"error":{"type":"ProviderError","message":error.to_string()}}))?;
+                    self.record(session,"session.step.failed",json!({"assistantMessageID":message,"error":{"type":if cancel.is_cancelled() {INTERRUPTED} else {"ProviderError"},"message":error.to_string()}}))?;
                     return Err(error);
                 }
             };
@@ -630,22 +655,34 @@ impl Engine {
                 "session.step.streamed",
                 json!({"assistantMessageID":message}),
             )?;
+            // The chat gets its name while the first step's tools run. Cryzo's server answers one
+            // request at a time, and this one's answer has just ended.
+            let naming = async {
+                if first {
+                    self.name_chat(session, provider, &request, &cancel).await;
+                }
+            };
             // The next step reads each outcome back from the recorded session.
-            for call in &completed.calls {
-                let _ = self
-                    .call_tool(
-                        session,
-                        &message,
-                        &call.id,
-                        &call.name,
-                        &call.arguments,
-                        plan,
-                        &mut workspace,
-                        &cancel,
-                        &completed.native,
-                    )
-                    .await?;
-            }
+            let calls = async {
+                for call in &completed.calls {
+                    let _ = self
+                        .call_tool(
+                            session,
+                            &message,
+                            &call.id,
+                            &call.name,
+                            &call.arguments,
+                            plan,
+                            &mut workspace,
+                            &cancel,
+                            &completed.native,
+                        )
+                        .await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let ((), calls) = tokio::join!(naming, calls);
+            calls?;
             let usage = &completed.usage;
             let input = usage["prompt_tokens"].as_u64().unwrap_or(0);
             let output = usage["completion_tokens"].as_u64().unwrap_or(0);
@@ -990,6 +1027,15 @@ impl Engine {
         cancel: CancellationToken,
     ) -> Result<String> {
         let approval = self.store.request_approval(session, operation)?;
+        let parsed = serde_json::from_value::<Operation>(operation.clone()).ok();
+        let rule = parsed.as_ref().and_then(crate::allowed::rule);
+        if let Some(rule) = &rule
+            && self.store.allowed_in_chat(session, rule)?
+        {
+            ensure!(!cancel.is_cancelled(), "operation was not approved");
+            self.store.decide(session, &approval, true)?;
+            return Ok(approval);
+        }
         let request_id = id("per");
         let resource = match operation["tool"].as_str() {
             Some("desktop") => {
@@ -1020,10 +1066,20 @@ impl Engine {
         // A command that acts in one of the user's outside accounts says which, so the app asks
         // about it even in Full access.
         // Reading a secret file asks even in Full access too.
-        let parsed = serde_json::from_value::<Operation>(operation.clone()).ok();
         let outside = parsed.as_ref().and_then(Operation::outside_account);
         let secret = parsed.as_ref().is_some_and(Operation::reads_secret);
-        let request = json!({"id":request_id,"sessionID":session,"action":operation["tool"],"resources":[resource],"save":[],"metadata":{"operation":operation,"outside":outside,"secret":secret},"source":{"type":"tool","messageID":message,"id":call}});
+        // "Create" and "edit" read differently on the card.
+        let creates = match &parsed {
+            Some(Operation::Write { path, .. }) => {
+                let head = self.store.desktop_head(session)?;
+                head["info"]["location"]["directory"]
+                    .as_str()
+                    .is_some_and(|root| !std::path::Path::new(root).join(path).exists())
+            }
+            _ => false,
+        };
+        let rule: Vec<String> = rule.into_iter().collect();
+        let request = json!({"id":request_id,"sessionID":session,"action":operation["tool"],"resources":[resource],"save":rule,"metadata":{"operation":operation,"outside":outside,"secret":secret,"creates":creates},"source":{"type":"tool","messageID":message,"id":call}});
         let (reply, answer) = oneshot::channel();
         self.permissions.lock().await.insert(
             request_id.clone(),
@@ -1305,7 +1361,7 @@ impl Engine {
             )?;
         }
         let text = match operation {
-            Operation::Preview { program, args } => {
+            Operation::Preview { program, args, .. } => {
                 ensure!(
                     crate::cloud::project(root).is_none(),
                     "this project runs in Cryzo Cloud; ask the user to use Preview under the composer"
@@ -1347,8 +1403,7 @@ impl Engine {
         if self.pane_sites.lock().await.contains(&key) {
             return Ok(());
         }
-        let operation =
-            json!({"tool":"browser","path":format!("Use {site} in Cryzo's browser pane")});
+        let operation = json!({"tool":"browser","path":format!("Use {site} in Cryzo's browser pane"),"site":site});
         let approval = self
             .ask_operation(session, message, call, &operation, cancel)
             .await?;
@@ -1860,13 +1915,13 @@ fn tool_definitions(
         (
             "shell",
             "Run a program with arguments after exact user approval",
-            json!({"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}}),
+            json!({"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"reason":{"type":"string","description":"What this does and why, in one short plain sentence to someone who doesn't code, addressed as you, such as: Checks that your app builds without errors."}}),
             vec!["program", "args"],
         ),
         (
             "preview",
             "Start or restart this project's dev server (for example program npm, args [\"run\",\"dev\"]) and show the app in Cryzo's browser pane once it answers. Use this, never shell, for commands that keep running, and never desktop_browser_* for the local app. Needs the user's approval",
-            json!({"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}}),
+            json!({"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"reason":{"type":"string","description":"What this does, in one short plain sentence to someone who doesn't code, addressed as you, such as: Starts your app so you can see it."}}),
             vec!["program", "args"],
         ),
         (
@@ -2067,7 +2122,7 @@ async fn create(State(engine): State<Arc<Engine>>, Json(input): Json<Value>) -> 
         }
         return Ok(Json(json!({"data":state["info"]})));
     }
-    let mut info = json!({"id":session,"projectID":project["id"],"title":input["title"].as_str().unwrap_or("New session"),"agent":input["agent"].as_str().unwrap_or("build"),"location":{"directory":directory.to_string_lossy().trim_start_matches(r"\\?\")},"time":{"created":now(),"updated":now()},"cost":0,"tokens":session_store::tokens()});
+    let mut info = json!({"id":session,"projectID":project["id"],"title":input["title"].as_str().unwrap_or(crate::naming::UNTITLED),"agent":input["agent"].as_str().unwrap_or("build"),"location":{"directory":directory.to_string_lossy().trim_start_matches(r"\\?\")},"time":{"created":now(),"updated":now()},"cost":0,"tokens":session_store::tokens()});
     if input["model"].is_object() {
         info["model"] = input["model"].clone();
     } else if let Some(model) = crate::desktop_models::models(&engine)
@@ -2084,6 +2139,13 @@ async fn create(State(engine): State<Arc<Engine>>, Json(input): Json<Value>) -> 
 async fn list(State(engine): State<Arc<Engine>>, RawQuery(raw): RawQuery) -> ApiResult {
     let q = query(&raw);
     let mut states = engine.store.desktop_states().map_err(error)?;
+    // `messages=true` also finds conversations by what was said in them.
+    let matches = match q.get("search") {
+        Some(text) if q.get("messages").is_some_and(|v| v == "true") => {
+            engine.store.desktop_search(text).map_err(error)?
+        }
+        _ => HashMap::new(),
+    };
     states.retain(|s| {
         s["deleted"] != true
             && (q.get("archived").is_some_and(|v| v == "true")
@@ -2098,6 +2160,9 @@ async fn list(State(engine): State<Arc<Engine>>, RawQuery(raw): RawQuery) -> Api
                     .unwrap_or("")
                     .to_lowercase()
                     .contains(&text.to_lowercase())
+                    || s["info"]["id"]
+                        .as_str()
+                        .is_some_and(|id| matches.contains_key(id))
             })
     });
     states.sort_by(|a, b| {
@@ -2129,6 +2194,9 @@ async fn list(State(engine): State<Arc<Engine>>, RawQuery(raw): RawQuery) -> Api
         .take(limit)
         .map(|s| s["info"].clone())
         .collect::<Vec<_>>();
+    if q.get("messages").is_some_and(|v| v == "true") {
+        return Ok(Json(json!({"data":data,"cursor":cursor,"matches":matches})));
+    }
     Ok(Json(json!({"data":data,"cursor":cursor})))
 }
 async fn session_get(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> ApiResult {
@@ -2294,6 +2362,16 @@ async fn prompt(
             json!({"inboxID":inbox,"item":item}),
         )
         .map_err(error)?;
+    // A chat is called by its first message's words until its model names it.
+    let name = crate::naming::from_message(crate::naming::typed(&event["data"]["item"]["payload"]));
+    if !name.is_empty()
+        && engine.store.desktop_head(&session).map_err(error)?["info"]["title"]
+            == crate::naming::UNTITLED
+    {
+        engine
+            .record(&session, "session.renamed", json!({"title":name}))
+            .map_err(error)?;
+    }
     if input["resume"] != false {
         // Once recorded, the desktop owns admission even if the relay drops this HTTP future.
         let wake = tokio::spawn(engine.clone().wake(session.clone()));
@@ -2627,11 +2705,17 @@ async fn reply_permission(
         .decide(&id, &permission.approval, allowed)
         .map_err(error)?;
     let permission = pending.remove(&request).unwrap();
-    // "Allow always" lets an MCP tool run for the rest of the conversation; anything else is
-    // approved once, since its approval is bound to the exact operation.
+    // "Allow in this chat" covers what the request said it would: nothing when it named no rule.
     let operation = &permission.request["metadata"]["operation"];
-    if decision == "always" && operation["tool"] == "mcp" {
-        crate::mcp::allow(&engine, &id, operation["name"].as_str().unwrap_or_default());
+    if decision == "always" {
+        for rule in permission.request["save"].as_array().into_iter().flatten() {
+            let rule = rule.as_str().unwrap_or_default();
+            if operation["tool"] == "mcp" {
+                crate::mcp::allow(&engine, &id, rule);
+            } else {
+                engine.store.allow_in_chat(&id, rule).map_err(error)?;
+            }
+        }
     }
     let _ = permission.reply.send(allowed);
     engine.emit(crate::desktop_api::event(

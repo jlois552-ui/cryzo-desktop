@@ -1332,7 +1332,7 @@
   [data-slot="permission-body"] {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 8px;
     flex: 1;
     min-height: 0;
     padding: 12px 12px 0;
@@ -1360,7 +1360,17 @@
   }
 
   [data-slot="permission-icon"] [data-slot="icon-svg"] {
+    color: var(--v2-icon-icon-muted);
+  }
+
+  [data-slot="permission-icon"][data-warning] [data-slot="icon-svg"] {
     color: var(--icon-warning-base);
+  }
+
+  [data-slot="permission-kind"] {
+    font-size: 13px;
+    line-height: 16px;
+    color: var(--v2-text-text-muted);
   }
 
   [data-slot="permission-header-title"] {
@@ -1393,9 +1403,11 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin-top: 8px;
-    margin-bottom: 16px;
-    padding: 1px 0 8px;
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--v2-background-bg-layer-02);
+    max-height: 160px;
     flex: 1;
     min-height: 0;
     overflow-y: auto;

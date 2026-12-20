@@ -563,7 +563,7 @@ pub async fn run(
             )?;
         }
         if let Err(err) = result {
-            engine.record(session,"session.step.failed",json!({"assistantMessageID":message,"error":{"type":"NativeError","message":err.to_string()}}))?;
+            engine.record(session,"session.step.failed",json!({"assistantMessageID":message,"error":{"type":if cancel.is_cancelled() {crate::native_sessions::INTERRUPTED} else {"NativeError"},"message":err.to_string()}}))?;
             return Err(err);
         }
         engine.record(session,"session.step.ended",json!({"assistantMessageID":message,"finish":"stop","tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"cost":0}))?;

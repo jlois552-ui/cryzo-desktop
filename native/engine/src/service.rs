@@ -44,6 +44,8 @@ pub struct Engine {
     pub(crate) chatgpt_attempts: crate::chatgpt::Attempts,
     pub(crate) chatgpt_token: crate::chatgpt::Token,
     pub(crate) desktop_version: std::sync::OnceLock<String>,
+    /// Set when the chat's model writes its name (see `naming`).
+    pub(crate) naming: std::sync::OnceLock<()>,
     /// Started on first use, because it owns a UI Automation thread and a global hotkey.
     pub(crate) desktop: std::sync::OnceLock<Result<cryzo_desktop_control::DesktopThread, String>>,
     /// (session, app) pairs the user already approved under the "ask once per app" setting.
@@ -92,6 +94,7 @@ impl Engine {
             chatgpt_attempts: Mutex::new(HashMap::new()),
             chatgpt_token: Mutex::new(None),
             desktop_version: std::sync::OnceLock::new(),
+            naming: std::sync::OnceLock::new(),
             running: Mutex::new(HashMap::new()),
             permissions: Mutex::new(HashMap::new()),
             forms: Mutex::new(HashMap::new()),
@@ -126,7 +129,14 @@ impl Engine {
     pub fn split_old_sessions(self: &Arc<Self>) {
         let engine = Arc::downgrade(self);
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Some(current) = engine.upgrade()
+                && let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(move || current.note_old_words()).await
+            {
+                eprintln!("could not prepare saved conversations for search: {error:#}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(18)).await;
             loop {
                 let Some(current) = engine.upgrade() else {
                     return;
@@ -142,6 +152,19 @@ impl Engine {
                 }
             }
         });
+    }
+    /// Makes conversations from before search read messages findable, once, a little at a time.
+    pub fn note_old_words(&self) -> Result<()> {
+        const DONE: (&str, &str) = ("search", "words");
+        if self.store.desktop_meta_value(DONE.0, DONE.1)?.is_some() {
+            return Ok(());
+        }
+        let mut last = 0;
+        while let Some(next) = self.store.desktop_note_words(last)? {
+            last = next;
+        }
+        self.store
+            .desktop_put_meta(DONE.0, DONE.1, Some(&serde_json::json!(true)))
     }
     pub fn refresh_catalog(self: &Arc<Self>) {
         let engine = Arc::downgrade(self);

@@ -1,10 +1,11 @@
-import { For, Show } from "solid-js"
+import { createMemo, Show } from "solid-js"
 import type { PermissionRequest } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { Icon } from "@opencode/ui/icon"
 import { useLanguage } from "@/runtime/i18n/language"
-import { needsOwnApproval, outsideAccount, secretFile } from "./session-request-tree"
+import { permissionAlways, permissionCard, permissionOnce } from "./permission-card"
+import { outsideAccount, secretFile } from "./session-request-tree"
 
 export function SessionPermissionDock(props: {
   request: PermissionRequest
@@ -12,14 +13,14 @@ export function SessionPermissionDock(props: {
   onDecide: (response: "once" | "always" | "reject") => void
 }) {
   const language = useLanguage()
+  const card = createMemo(() => permissionCard(props.request, language.t))
 
-  const toolDescription = () => {
-    const key = `settings.permissions.tool.${props.request.action}.description`
-    const value = language.t(key as Parameters<typeof language.t>[0])
+  const warning = () => {
+    const account = outsideAccount(props.request)
 
-    if (value === key) return ""
+    if (account) return language.t("permission.outside", { account })
 
-    return value
+    if (secretFile(props.request)) return language.t("permission.secret")
   }
 
   return (
@@ -27,10 +28,10 @@ export function SessionPermissionDock(props: {
       kind="permission"
       header={
         <div data-slot="permission-row" data-variant="header">
-          <span data-slot="permission-icon">
-            <Icon name="warning" size="normal" />
+          <span data-slot="permission-icon" data-warning={warning() ? "" : undefined}>
+            <Icon name={warning() ? "warning" : card().icon} size="small" />
           </span>
-          <div data-slot="permission-header-title">{language.t("notification.permission.title")}</div>
+          <div data-slot="permission-kind">{card().kind}</div>
         </div>
       }
       footer={
@@ -40,56 +41,43 @@ export function SessionPermissionDock(props: {
             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
               {language.t("ui.permission.deny")}
             </Button>
-            {/* Each change in an outside account, and each secret-file read, gets its own yes. */}
-            <Show when={!needsOwnApproval(props.request)}>
-              <Button
-                variant="neutral"
-                size="normal"
-                onClick={() => props.onDecide("always")}
-                disabled={props.responding}
-              >
-                {language.t("ui.permission.allowAlways")}
-              </Button>
+            {/* Covers later steps like this one in the same chat; some always need their own yes. */}
+            <Show when={permissionAlways(props.request, language.t)}>
+              {(label) => (
+                <Button
+                  variant="neutral"
+                  size="normal"
+                  onClick={() => props.onDecide("always")}
+                  disabled={props.responding}
+                >
+                  {label()}
+                </Button>
+              )}
             </Show>
             <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
-              {language.t("ui.permission.allowOnce")}
+              {permissionOnce(props.request, language.t)}
             </Button>
           </div>
         </>
       }
     >
-      <Show when={outsideAccount(props.request)}>
-        {(account) => (
-          <div data-slot="permission-row">
-            <span data-slot="permission-spacer" aria-hidden="true" />
-            <div data-slot="permission-hint">{language.t("permission.outside", { account: account() })}</div>
+      <div data-slot="permission-header-title" dir="auto">
+        {card().title}
+      </div>
+      <Show when={card().detail}>
+        {(detail) => (
+          <div data-slot="permission-hint" dir="auto">
+            {detail()}
           </div>
         )}
       </Show>
-
-      <Show when={secretFile(props.request)}>
-        <div data-slot="permission-row">
-          <span data-slot="permission-spacer" aria-hidden="true" />
-          <div data-slot="permission-hint">{language.t("permission.secret")}</div>
-        </div>
-      </Show>
-
-      <Show when={toolDescription()}>
-        <div data-slot="permission-row">
-          <span data-slot="permission-spacer" aria-hidden="true" />
-          <div data-slot="permission-hint">{toolDescription()}</div>
-        </div>
-      </Show>
-
-      <Show when={props.request.resources.length > 0}>
-        <div data-slot="permission-row">
-          <span data-slot="permission-spacer" aria-hidden="true" />
+      <Show when={warning()}>{(text) => <div data-slot="permission-hint">{text()}</div>}</Show>
+      <Show when={card().code}>
+        {(code) => (
           <div data-slot="permission-patterns">
-            <For each={props.request.resources}>
-              {(pattern) => <code class="text-text-base break-all">{pattern}</code>}
-            </For>
+            <code class="text-text-base break-all whitespace-pre-wrap">{code()}</code>
           </div>
-        </div>
+        )}
       </Show>
     </DockPrompt>
   )

@@ -23,14 +23,15 @@ export function matchesCommandPaletteEntry(entry: CommandPaletteEntry, query: st
   // The server matches sessions by title, so their "Session" group name must not match every one of them here.
   const category = entry.type === "session" ? undefined : entry.category
 
-  return [entry.title, entry.description, category, entry.keywords, entry.path, entry.sessionID].some((text) =>
+  return [entry.title, entry.description, category, entry.keywords, entry.path, entry.sessionID, entry.match].some((text) =>
     text?.toLowerCase().includes(value),
   )
 }
 
 const typeOrder = { session: 0, command: 1, setting: 2, file: 3 }
 
-/** Search results: sessions lead, those open as tabs first and then the newest, then commands, settings and files. */
+/** Search results: sessions lead, by name before by what was said, those open as tabs
+ * first and then the newest, then commands, settings and files. */
 export function rankCommandPaletteEntries(
   entries: CommandPaletteEntry[],
   open: (entry: CommandPaletteEntry) => boolean,
@@ -39,7 +40,8 @@ export function rankCommandPaletteEntries(
     (a, b) =>
       typeOrder[a.type] - typeOrder[b.type] ||
       (a.type === "session" && b.type === "session"
-        ? Number(open(b)) - Number(open(a)) || (b.updated ?? 0) - (a.updated ?? 0)
+        ? Number(!!a.match) - Number(!!b.match) ||
+          Number(open(b)) - Number(open(a)) || (b.updated ?? 0) - (a.updated ?? 0)
         : 0),
   )
 }

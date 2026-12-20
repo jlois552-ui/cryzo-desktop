@@ -21,7 +21,9 @@ import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { looksLikeSessionID } from "@/session/search"
 import { createSettingsPaletteEntries } from "@/settings/palette"
 import type { SettingsSearchResult } from "@/settings/search-results"
+import { usePlatform } from "@/runtime/platform/platform"
 import { matchesCommandPaletteEntry } from "./search"
+import { searchSessionWords } from "./session-words"
 
 export type CommandPaletteEntry = {
   id: string
@@ -39,6 +41,8 @@ export type CommandPaletteEntry = {
   project?: LocalProject
   archived?: number
   updated?: number
+  /** The words around the search in one of the session's messages. */
+  match?: string
   setting?: SettingsSearchResult
 }
 
@@ -87,6 +91,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
   const command = useCommand()
   const global = useGlobal()
   const language = useLanguage()
+  const platform = usePlatform()
   const file = useFile()
   const dialog = useDialog()
   const serverSDK = useServerSDK()
@@ -154,7 +159,7 @@ export function createCommandPaletteModel(props: { filesOnly?: () => boolean; on
     known: createKnownServerSessions(serverCtx),
     projects: serverCtx.projects.list,
     load: (search, signal) =>
-      serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
+      searchSessionWords({ sdk: serverSDK, platform, search, signal }),
     get: (sessionID, signal) => serverSDK.api.session.get({ sessionID }, { signal }),
     untitled: () => language.t("command.session.new"),
     category: () => language.t("command.category.session"),
@@ -246,7 +251,10 @@ export function createServerSessionEntries(props: {
   /** Hides sessions deleted since they were loaded. */
   apply?: (sessions: SessionInfo[]) => SessionInfo[]
   projects: () => Project[]
-  load: (search: string, signal: AbortSignal) => Promise<{ data: SessionInfo[] }>
+  load: (
+    search: string,
+    signal: AbortSignal,
+  ) => Promise<{ data: SessionInfo[]; matches?: Record<string, string> }>
   get: (sessionID: string, signal: AbortSignal) => Promise<SessionInfo>
   untitled: () => string
   category: () => string
@@ -271,7 +279,11 @@ export function createServerSessionEntries(props: {
 
   onCleanup(() => abort(state.abort))
 
-  const entries = (sessions: SessionInfo[], search: string): CommandPaletteEntry[] => {
+  const entries = (
+    sessions: SessionInfo[],
+    search: string,
+    matches: Record<string, string> = {},
+  ): CommandPaletteEntry[] => {
     const projects = props.projects()
     const category = search ? props.category() : props.recentCategory()
 
@@ -292,6 +304,7 @@ export function createServerSessionEntries(props: {
           server: props.server,
           project,
           updated: session.time.updated,
+          match: matches[session.id],
         },
       ]
     })
@@ -321,8 +334,8 @@ export function createServerSessionEntries(props: {
 
     const [listed, exact] = await Promise.all([
       props.load(search, current.signal).then(
-        (result) => ({ items: result.data, failed: false }),
-        () => ({ items: [], failed: true }),
+        (result) => ({ items: result.data, matches: result.matches, failed: false }),
+        () => ({ items: [], matches: undefined, failed: true }),
       ),
       looksLikeSessionID(search)
         ? props.get(search, current.signal).then(
@@ -343,7 +356,7 @@ export function createServerSessionEntries(props: {
     ])
 
     // The local collection owns the recent rows, including newly loaded ones.
-    return search ? entries(loaded, search) : []
+    return search ? entries(loaded, search, listed.matches) : []
   }
 
   return Object.assign(search, {

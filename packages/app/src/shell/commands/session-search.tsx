@@ -2,10 +2,12 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { startTransition } from "solid-js"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useTabs } from "@/shell/tabs/tabs"
 import { createKnownServerSessions, createServerSessionEntries, type CommandPaletteEntry } from "./palette"
 import { CommandPaletteView } from "./dialog"
+import { searchSessionWords } from "./session-words"
 
 const RECENT_LIMIT = 10
 
@@ -15,6 +17,7 @@ export function DialogSessionSearch() {
   const language = useLanguage()
   const tabs = useTabs()
   const registry = useServers()
+  const platform = usePlatform()
 
   const servers = registry.visible.filter(
     (conn) => global.servers.health[ServerConnection.key(conn)]?.healthy !== false,
@@ -29,7 +32,7 @@ export function DialogSessionSearch() {
       apply: ctx.data.session.apply,
       projects: ctx.projects.list,
       load: (search, signal) =>
-        ctx.sdk.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
+        searchSessionWords({ sdk: ctx.sdk, platform, search, signal }),
       get: (sessionID, signal) => ctx.sdk.api.session.get({ sessionID }, { signal }),
       untitled: () => language.t("command.session.new"),
       category: () => language.t("command.category.session"),

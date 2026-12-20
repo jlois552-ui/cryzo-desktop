@@ -335,6 +335,10 @@ fn main() {
                 .unwrap_or(app.path().app_data_dir()?);
             std::fs::create_dir_all(&directory)?;
             let engine = Arc::new(Engine::open(&directory.join("cryzo.sqlite"))?);
+            engine.name_chats();
+            if let Err(error) = engine.name_old_chats() {
+                eprintln!("could not name old conversations: {error:#}");
+            }
             engine.install_pane(Arc::new(browser::PreviewPane(app.handle().clone())));
             // New models reach Cryzo from the live catalog, checked now and every hour.
             tauri::async_runtime::block_on(async {

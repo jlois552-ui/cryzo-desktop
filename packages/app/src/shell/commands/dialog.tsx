@@ -197,6 +197,13 @@ function PaletteRow(props: {
                   </span>
                 )}
               </Show>
+              <Show when={props.item.match}>
+                {(match) => (
+                  <span class="command-palette-match" dir="auto">
+                    <SearchHighlight text={match()} />
+                  </span>
+                )}
+              </Show>
             </div>
           </div>
           <Show when={props.item.updated}>

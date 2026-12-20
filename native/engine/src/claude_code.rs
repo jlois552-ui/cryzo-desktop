@@ -114,6 +114,46 @@ async fn claude(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// A short name for a conversation from its first message, by the plan's small model. It has no
+/// tools, and Claude Code keeps no record of it.
+pub(crate) async fn name(message: &str) -> Result<String> {
+    let files = Files::new()?;
+    let settings = files.write(
+        "settings.json",
+        &json!({"disableAllHooks":true,"enabledPlugins":{},"autoMemoryEnabled":false}).to_string(),
+    )?;
+    let system = files.write("system.md", crate::naming::INSTRUCTIONS)?;
+    let mut command = program(&[
+        "-p",
+        "--restricted",
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--settings",
+        &settings,
+        "--tools",
+        "",
+        "--system-prompt-file",
+        &system,
+        "--model",
+        "haiku",
+    ])?;
+    let mut child = command
+        .current_dir(&files.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().context("Claude Code input")?;
+    stdin.write_all(message.as_bytes()).await?;
+    drop(stdin);
+    let output = child.wait_with_output().await?;
+    ensure!(output.status.success(), "Claude Code gave no name");
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// A command for the user's `claude`: the native installer's copy first, then PATH as a shell
 /// finds it (an npm install is `claude.cmd` on Windows). Claude Code signs in with the user's own
 /// Claude account, so keys and endpoints that would override that are left out.

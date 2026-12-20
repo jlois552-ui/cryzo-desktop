@@ -51,6 +51,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS desktop_prompt_owners (id TEXT PRIMARY KEY, session_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS desktop_message (session_id TEXT NOT NULL, idx INTEGER NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session_id,idx));
              CREATE INDEX IF NOT EXISTS desktop_message_id ON desktop_message(session_id, id);
+             -- What was said in each message, for search: a history's messages are mostly tool output
+             -- and pictures, which take seconds to look through.
+             CREATE TABLE IF NOT EXISTS desktop_words (session_id TEXT NOT NULL, idx INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(session_id,idx)) WITHOUT ROWID;
+             CREATE TRIGGER IF NOT EXISTS desktop_words_deleted AFTER DELETE ON desktop_message BEGIN
+               DELETE FROM desktop_words WHERE session_id=old.session_id AND idx=old.idx; END;
              CREATE TABLE IF NOT EXISTS desktop_legacy (id TEXT PRIMARY KEY);
              ",
         )?;

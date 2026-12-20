@@ -277,7 +277,7 @@ test.describe("timeline history", () => {
         scenario.error
           ? {
               attached: [],
-              visible: [spacer, { selector: '[data-slot="session-timeline-notice-label"]', text: "Interrupted" }],
+              visible: [spacer, { selector: '[data-slot="session-timeline-notice-label"]', text: "Stopped" }],
             }
           : { attached: [actionsSelector], visible: [spacer] },
       )
@@ -291,7 +291,7 @@ test.describe("timeline history", () => {
         }
 
         if (event === message && scenario.error)
-          await expect(page.getByText("Interrupted", { exact: true })).toBeVisible()
+          await expect(page.getByText("Stopped", { exact: true })).toBeVisible()
         await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(1)
         await expect(page.locator("[data-timeline-key]")).not.toHaveCount(0)
       }
@@ -299,7 +299,7 @@ test.describe("timeline history", () => {
       await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0)
       await expect(page.locator('[data-timeline-row="bottom-spacer"]')).toBeVisible()
 
-      if (scenario.error) await expect(page.getByText("Interrupted", { exact: true })).toBeVisible()
+      if (scenario.error) await expect(page.getByText("Stopped", { exact: true })).toBeVisible()
       // The DOM can settle before the sampler's next frame; `hidden` is complete once a sample has shown the final state.
       await expect.poll(() => page.evaluate(() => window.__historyRootProbe!.settled)).toBe(true)
       expect(await page.evaluate(() => window.__historyRootProbe!.hidden)).toBe(false)

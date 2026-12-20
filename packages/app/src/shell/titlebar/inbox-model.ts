@@ -28,7 +28,7 @@ const INDEX_LIMIT = 200
 // The index excludes archived sessions, so a view that lists them loads the newest archived ones separately.
 const ARCHIVED_LIMIT = 50
 
-export type InboxStatus = "approval" | "input" | "working" | "failed" | "done" | "ready"
+export type InboxStatus = "approval" | "input" | "working" | "failed" | "stopped" | "done" | "ready"
 
 export type InboxEntry = {
   key: string
@@ -136,7 +136,10 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
           if (!notification.unread(session.id, session)) return "ready"
 
-          return session.outcome === "failed" ? "failed" : "done"
+          if (session.outcome === "failed") return "failed"
+
+          // The user pressed Stop, or Cryzo closed mid-run: there's no finished result to call done.
+          return session.outcome === "interrupted" ? "stopped" : "done"
         }
 
         // Locally known sessions come last so live archive and unarchive events win over cached indexes.

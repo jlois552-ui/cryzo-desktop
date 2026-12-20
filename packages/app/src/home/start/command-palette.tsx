@@ -11,6 +11,8 @@ import {
   type CommandPaletteEntry,
   type PaletteHighlight,
 } from "@/shell/commands/palette"
+import { usePlatform } from "@/runtime/platform/platform"
+import { searchSessionWords } from "@/shell/commands/session-words"
 import { CommandPaletteView, matchesCommandPaletteEntry } from "@/shell/commands/dialog"
 import { createSettingsPaletteEntries } from "@/settings/palette"
 
@@ -22,6 +24,7 @@ export function HomeCommandPalette(props: {
   const dialog = useDialog()
   const global = useGlobal()
   const language = useLanguage()
+  const platform = usePlatform()
   const server = global.ensureServerCtx(props.server)
   const state: PaletteHighlight = { cleanup: undefined, committed: false }
   const settings = createSettingsPaletteEntries()
@@ -37,7 +40,7 @@ export function HomeCommandPalette(props: {
     known: createKnownServerSessions(server),
     projects: server.projects.list,
     load: (search, signal) =>
-      server.sdk.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal }),
+      searchSessionWords({ sdk: server.sdk, platform, search, signal }),
     get: (sessionID, signal) => server.sdk.api.session.get({ sessionID }, { signal }),
     untitled: () => language.t("command.session.new"),
     category: () => language.t("command.category.session"),

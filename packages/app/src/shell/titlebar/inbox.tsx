@@ -301,6 +301,7 @@ function InboxRow(props: {
                   "text-v2-state-fg-warning": status() === "approval" || status() === "input",
                   "text-v2-state-fg-info": status() === "working",
                   "text-v2-state-fg-danger": status() === "failed",
+                  "text-v2-text-text-muted": status() === "stopped",
                   "text-v2-state-fg-success": status() === "done",
                 }}
               >

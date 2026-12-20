@@ -2,6 +2,7 @@ use crate::store::Store;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub fn now() -> u64 {
     std::time::SystemTime::now()
@@ -223,6 +224,72 @@ impl Store {
         }
         tx.commit()?;
         Ok(event)
+    }
+    /// Gives a conversation a new title without an event, so its place in the list doesn't change.
+    pub(crate) fn desktop_retitle(&self, id: &str, title: &str) -> Result<()> {
+        let mut db = self.0.lock().unwrap();
+        ready(&mut db, id)?;
+        let tx = db.transaction()?;
+        let mut state = head(&tx, id)?;
+        state["info"]["title"] = json!(title);
+        tx.execute(
+            "UPDATE desktop_state SET data=?2 WHERE id=?1",
+            params![id, state.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET title=?2 WHERE id=?1",
+            params![id, title],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// The conversations where one message, the user's or the agent's reply, has every word of
+    /// `search`, each with the newest such message's words around the match.
+    pub fn desktop_search(&self, search: &str) -> Result<HashMap<String, String>> {
+        let words = search.split_whitespace().collect::<Vec<_>>();
+        if words.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let patterns = words.iter().map(|word| {
+            let word = word
+                .replace('^', "^^")
+                .replace('%', "^%")
+                .replace('_', "^_");
+            format!("%{word}%")
+        });
+        let db = self.0.lock().unwrap();
+        let mut query = db.prepare(&format!(
+            "SELECT session_id,text FROM desktop_words WHERE {} ORDER BY session_id,idx DESC",
+            vec!["text LIKE ? ESCAPE '^'"; words.len()].join(" AND ")
+        ))?;
+        let mut rows = query.query(rusqlite::params_from_iter(patterns))?;
+        let mut found = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let session = row.get_ref(0)?.as_str()?;
+            if !found.contains_key(session)
+                && let Some(shown) = around(row.get_ref(1)?.as_str()?, search, &words)
+            {
+                found.insert(session.to_owned(), shown);
+            }
+        }
+        Ok(found)
+    }
+    /// Notes the words of up to 200 messages saved before search looked at them, from the message
+    /// after `last`. Returns where to carry on, or nothing once all are noted.
+    pub(crate) fn desktop_note_words(&self, last: i64) -> Result<Option<i64>> {
+        let db = self.0.lock().unwrap();
+        let batch = db
+            .prepare("SELECT rowid,session_id,idx,data FROM desktop_message WHERE rowid>?1 ORDER BY rowid LIMIT 200")?
+            .query_map([last], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let tx = db.unchecked_transaction()?;
+        for (_, session, idx, data) in &batch {
+            note_words(&tx, session, *idx, &serde_json::from_str(data)?)?;
+        }
+        tx.commit()?;
+        Ok(batch.last().map(|(row, ..)| *row))
     }
     /// Deletes a session's messages from `message` on, which commits a rewind to that message.
     pub fn desktop_truncate(&self, id: &str, message: &str) -> Result<()> {
@@ -501,6 +568,68 @@ impl Store {
         Ok(())
     }
 }
+/// Keeps what a message says where search looks.
+fn note_words(db: &Connection, session: &str, idx: i64, message: &Value) -> Result<()> {
+    let text = said(message).collect::<Vec<_>>().join("\n");
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    db.prepare_cached(
+        "INSERT INTO desktop_words(session_id,idx,text) VALUES(?1,?2,?3) ON CONFLICT(session_id,idx) DO UPDATE SET text=excluded.text WHERE text<>excluded.text",
+    )?
+    .execute(params![session, idx, text])?;
+    Ok(())
+}
+/// What a message says in the chat: the user's typed words, or the agent's reply without its
+/// thinking and tools.
+fn said(message: &Value) -> impl Iterator<Item = &str> {
+    let typed = (message["type"] == "user").then(|| crate::naming::typed(message));
+    let replies = (message["type"] == "assistant")
+        .then(|| message["content"].as_array())
+        .flatten()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str());
+    typed.into_iter().chain(replies)
+}
+/// The words around `search` in `text`, or around its first word, when `text` has every word.
+fn around(text: &str, search: &str, words: &[&str]) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Lowercase by character, so positions in it are positions in the text.
+    let lower = |text: &str| {
+        text.chars()
+            .map(|char| char.to_lowercase().next().unwrap_or(char))
+            .collect::<Vec<_>>()
+    };
+    let (chars, plain) = (text.chars().collect::<Vec<_>>(), lower(&text));
+    let find = |word: &str| {
+        let word = lower(word);
+        plain.windows(word.len().max(1)).position(|at| at == word)
+    };
+    let firsts = words
+        .iter()
+        .map(|word| find(word))
+        .collect::<Option<Vec<_>>>()?;
+    let at = find(&search.split_whitespace().collect::<Vec<_>>().join(" "))
+        .or(firsts.first().copied())?;
+    // Back a few words, starting on a whole one.
+    let from = at.saturating_sub(24);
+    let start = match from {
+        0 => 0,
+        _ => (from..at)
+            .find(|&start| chars[start - 1] == ' ')
+            .unwrap_or(at),
+    };
+    let end = (at + 120).min(chars.len());
+    let shown: String = chars[start..end].iter().collect();
+    Some(format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        shown.trim(),
+        if end < chars.len() { "…" } else { "" }
+    ))
+}
 /// Moves a session saved in the old format, with its messages inside desktop_state, to one row per
 /// message. Does nothing for a session already in the new format.
 fn ready(db: &mut Connection, id: &str) -> Result<()> {
@@ -538,11 +667,13 @@ fn save(tx: &Transaction<'_>, id: &str, mut state: Value, loaded: &[i64]) -> Res
     )?;
     for (position, message) in messages.as_array().into_iter().flatten().enumerate() {
         match loaded.get(position) {
-            Some(idx) => tx
-                .prepare_cached(
+            Some(idx) => {
+                tx.prepare_cached(
                     "UPDATE desktop_message SET data=?3 WHERE session_id=?1 AND idx=?2",
                 )?
-                .execute(params![id, idx, message.to_string()])?,
+                .execute(params![id, idx, message.to_string()])?;
+                note_words(tx, id, *idx, message)?;
+            }
             None => {
                 next += 1;
                 tx.prepare_cached(
@@ -553,7 +684,8 @@ fn save(tx: &Transaction<'_>, id: &str, mut state: Value, loaded: &[i64]) -> Res
                     next - 1,
                     message["id"].as_str().unwrap_or_default(),
                     message.to_string()
-                ])?
+                ])?;
+                note_words(tx, id, next - 1, message)?;
             }
         };
     }

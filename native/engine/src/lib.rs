@@ -1,4 +1,5 @@
 pub mod addons;
+pub(crate) mod allowed;
 pub mod analytics;
 pub mod catalog;
 pub mod chat_sync;
@@ -13,6 +14,7 @@ pub mod desktop_storage;
 pub mod free_tier;
 pub mod mcp;
 pub mod mcp_oauth;
+pub(crate) mod naming;
 pub mod native_sessions;
 pub mod preview;
 pub mod provider;

@@ -71,6 +71,7 @@
 }
 
 .command-palette-description,
+.command-palette-match,
 .command-palette-meta {
   min-width: 0;
   overflow: hidden;
@@ -85,6 +86,21 @@
 
 .command-palette-meta {
   flex-shrink: 0;
+}
+
+/* What was said sits under the name, like a mail client's preview line. */
+.command-palette-row-text:has(.command-palette-match) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.command-palette-match {
+  flex: 0 0 100%;
+}
+
+[data-component="search-list"] [data-slot="search-list-row"]:has(.command-palette-match) {
+  height: auto;
+  min-height: 48px;
 }
 
 .command-palette-file-path {

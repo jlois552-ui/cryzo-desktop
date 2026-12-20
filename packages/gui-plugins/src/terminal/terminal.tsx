@@ -44,6 +44,27 @@ type TerminalColors = {
   foreground: string
   cursor: string
   selectionBackground: string
+} & Partial<typeof LIGHT_ANSI>
+
+// ghostty-web's own palette is made for a dark screen: shells write plain text in its white and commands in its
+// yellow, which vanish on a light one. These keep every color readable there, the whites included.
+const LIGHT_ANSI = {
+  black: "#24292f",
+  red: "#b4232c",
+  green: "#116329",
+  yellow: "#7a4d00",
+  blue: "#0756b0",
+  magenta: "#7a3fc2",
+  cyan: "#17656b",
+  white: "#4b5259",
+  brightBlack: "#5d656e",
+  brightRed: "#a40e26",
+  brightGreen: "#1a6b33",
+  brightYellow: "#8a5700",
+  brightBlue: "#0a62c9",
+  brightMagenta: "#8b46cf",
+  brightCyan: "#1f6f80",
+  brightWhite: "#24292f",
 }
 
 const DEFAULT_TERMINAL_COLORS = {
@@ -52,6 +73,7 @@ const DEFAULT_TERMINAL_COLORS = {
     foreground: "#211e1e",
     cursor: "#211e1e",
     selectionBackground: withAlpha("#211e1e", 0.2),
+    ...LIGHT_ANSI,
   },
   dark: {
     background: "#191515",
@@ -307,6 +329,7 @@ export const Terminal = (props: TerminalProps) => {
       foreground: text,
       cursor: text,
       selectionBackground,
+      ...(mode === "light" && LIGHT_ANSI),
     }
   }
 

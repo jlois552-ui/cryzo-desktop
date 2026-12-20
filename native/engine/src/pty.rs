@@ -26,7 +26,9 @@ struct Buffer {
 pub struct Pty {
     pub directory: PathBuf,
     info: Mutex<Value>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Gone once the terminal ends. While it's open, Windows keeps the console and every program in
+    /// it running, and the reader never reaches the end of the output.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     buffer: Mutex<Buffer>,
@@ -80,7 +82,7 @@ impl PtyManager {
         let args: Vec<String> = match input.get("args") {
             Some(args) => serde_json::from_value(args.clone())?,
             None if cfg!(windows) && command == "powershell.exe" => {
-                vec!["-NoLogo".into(), "-NoProfile".into()]
+                vec!["-NoLogo".into()]
             }
             None => vec![],
         };
@@ -92,7 +94,8 @@ impl PtyManager {
         })?;
         let mut builder = CommandBuilder::new(&command);
         builder.args(&args);
-        builder.cwd(&cwd);
+        // Windows' `\\?\` form of a path shows up in the prompt, and cmd.exe can't start in one.
+        builder.cwd(cwd.to_string_lossy().trim_start_matches(r"\\?\"));
         builder.env("TERM", "xterm-256color");
         if let Some(env) = input["env"].as_object() {
             for (key, value) in env {
@@ -115,7 +118,7 @@ impl PtyManager {
             info: Mutex::new(info.clone()),
             writer: Mutex::new(pair.master.take_writer()?),
             killer: Mutex::new(child.clone_killer()),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             buffer: Mutex::new(Buffer {
                 chunks: VecDeque::new(),
                 cursor: 0,
@@ -176,6 +179,8 @@ impl PtyManager {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let exit = child.wait().map(|status| status.exit_code()).unwrap_or(1);
+            // Writes the last of the output and ends anything the shell left running in its window.
+            pty.close();
             pty.info.lock().unwrap()["status"] = json!("exited");
             pty.info.lock().unwrap()["exitCode"] = json!(exit);
             let mut exited =
@@ -334,7 +339,9 @@ impl Pty {
                 (1..=1000).contains(&rows) && (1..=1000).contains(&cols),
                 "terminal size out of range"
             );
-            self.master.lock().unwrap().resize(PtySize {
+            let master = self.master.lock().unwrap();
+            let master = master.as_ref().context("the terminal has ended")?;
+            master.resize(PtySize {
                 rows: rows as u16,
                 cols: cols as u16,
                 pixel_width: 0,
@@ -348,8 +355,17 @@ impl Pty {
     }
     pub fn kill(&self) -> Result<()> {
         if self.info.lock().unwrap()["status"] != "exited" {
-            self.killer.lock().unwrap().kill()?;
+            // portable-pty reports an error on Windows when this works. Closing the console below
+            // ends the shell either way.
+            let _ = self.killer.lock().unwrap().kill();
         }
+        self.close();
         Ok(())
+    }
+    fn close(&self) {
+        // Closing can wait for the console's programs to end.
+        if let Some(master) = self.master.lock().unwrap().take() {
+            std::thread::spawn(move || drop(master));
+        }
     }
 }

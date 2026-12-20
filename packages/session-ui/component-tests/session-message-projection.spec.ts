@@ -224,7 +224,7 @@ story("keeps a manually collapsed tool collapsed when later assistant content st
 // Moved from packages/app/e2e/regression/session-timeline-projection.spec.ts
 story("renders interruption independently when the turn is not compacted", async ({ mount }) => {
   const timeline = await mount("current-session-timeline-rows--conversation", { args: { scenario: "interruption" } })
-  await expect(timeline.getByText("Interrupted", { exact: true })).toBeVisible()
+  await expect(timeline.getByText("Stopped", { exact: true })).toBeVisible()
   await expect(timeline.getByText("Before", { exact: true })).toBeVisible()
   await expect(timeline.getByText("After", { exact: true })).toBeVisible()
 

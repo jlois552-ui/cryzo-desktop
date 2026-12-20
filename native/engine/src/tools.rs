@@ -23,6 +23,9 @@ pub enum Operation {
     Shell {
         program: String,
         args: Vec<String>,
+        /// What the command does, in the agent's words, for the approval card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Diff,
     /// A tool of an MCP server the user installed, by the name the model sees
@@ -46,6 +49,8 @@ pub enum Operation {
     Preview {
         program: String,
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     PreviewLogs {
         lines: Option<usize>,
@@ -124,7 +129,7 @@ impl Operation {
     /// user's Netlify or Cloudflare account. Full access answers other approvals by itself, but
     /// these always wait for the user, since the agent would be acting as them somewhere else.
     pub fn outside_account(&self) -> Option<&'static str> {
-        let (Self::Shell { program, args } | Self::Preview { program, args }) = self else {
+        let (Self::Shell { program, args, .. } | Self::Preview { program, args, .. }) = self else {
             return None;
         };
         // Commands often arrive wrapped (`cmd /c "npx netlify deploy"`), so every word counts,
@@ -161,6 +166,11 @@ impl Operation {
     /// are not caught here: approvals are a guardrail, not a sandbox.
     pub fn reads_secret(&self) -> bool {
         matches!(self, Self::Read { path } if secret_file(path))
+    }
+
+    /// Reading or replacing a file that usually holds keys or passwords.
+    pub(crate) fn touches_secret(&self) -> bool {
+        matches!(self, Self::Read { path } | Self::Write { path, .. } if secret_file(path))
     }
 
     pub fn is_desktop(&self) -> bool {
@@ -511,7 +521,7 @@ impl Workspace {
                 Ok(json!({"written":true}))
             }
             // A new app's packages may still be installing; commands like `npm run check` need them.
-            Operation::Shell { program, args } => match &self.1 {
+            Operation::Shell { program, args, .. } => match &self.1 {
                 Some(project) => crate::cloud::run(&self.0, project, program, args).await,
                 None => {
                     crate::starter::installed(&self.0).await;
@@ -725,6 +735,7 @@ mod tests {
         let shell = |program: &str, args: &[&str]| Operation::Shell {
             program: program.into(),
             args: args.iter().map(|arg| arg.to_string()).collect(),
+            reason: None,
         };
         for (operation, account) in [
             (
