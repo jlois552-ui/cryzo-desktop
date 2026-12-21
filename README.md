@@ -24,7 +24,7 @@ key, and works with the ChatGPT or Claude plan you already pay for.
 | macOS (Apple silicon and Intel) | [Cryzo-Desktop-macOS.dmg](https://github.com/jlois552-ui/cryzo-desktop/releases/latest/download/Cryzo-Desktop-macOS.dmg), signed and notarized |
 | Linux x64 (Ubuntu, Debian) | [Cryzo-Desktop-Linux-x64.deb](https://github.com/jlois552-ui/cryzo-desktop/releases/latest/download/Cryzo-Desktop-Linux-x64.deb) |
 | Linux x64 (other) | [Cryzo-Desktop-Linux-x64.AppImage](https://github.com/jlois552-ui/cryzo-desktop/releases/latest/download/Cryzo-Desktop-Linux-x64.AppImage) |
-| Windows | Coming to the Microsoft Store |
+| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9nvpj3n54dbw) |
 
 Open it, sign in with Google for the free models, and pick a project folder.
 
