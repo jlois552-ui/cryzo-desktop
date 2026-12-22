@@ -27,8 +27,11 @@ struct Grant {
     /// Epoch milliseconds; 0 when the server didn't say.
     expires: u64,
     client: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_secret: Option<String>,
     token_endpoint: String,
-    resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
 }
 
 pub struct Attempt {
@@ -72,16 +75,15 @@ pub async fn token(engine: &Engine, server: &str) -> Result<Option<String>> {
     let Some(refresh) = grant.refresh.clone() else {
         return Ok(None);
     };
-    let Ok(tokens) = token_request(
-        &grant.token_endpoint,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", &refresh),
-            ("client_id", &grant.client),
-            ("resource", &grant.resource),
-        ],
-    )
-    .await
+    let mut form: Vec<(&str, &str)> = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &refresh),
+        ("client_id", &grant.client),
+    ];
+    if let Some(secret) = grant.client_secret.as_deref() {
+        form.push(("client_secret", secret));
+    }
+    let Ok(tokens) = token_request(&grant.token_endpoint, &form, grant.resource.as_deref()).await
     else {
         grants.remove(server);
         return Ok(None);
@@ -90,8 +92,9 @@ pub async fn token(engine: &Engine, server: &str) -> Result<Option<String>> {
         server,
         &tokens,
         &grant.client,
+        grant.client_secret.as_deref(),
         &grant.token_endpoint,
-        &grant.resource,
+        grant.resource.as_deref(),
     )
     .await?;
     let access = renewed.access.clone();
@@ -119,7 +122,7 @@ pub async fn begin(
         "http://127.0.0.1:{}/callback",
         listener.local_addr()?.port()
     );
-    let client = register(&metadata, &redirect).await?;
+    let (client, client_secret) = register(&metadata, &redirect).await?;
     let verifier = URL_SAFE_NO_PAD.encode(random(32));
     let state = URL_SAFE_NO_PAD.encode(random(32));
     let mut authorize = url::Url::parse(&metadata.authorization_endpoint)?;
@@ -134,8 +137,10 @@ pub async fn begin(
             .append_pair(
                 "code_challenge",
                 &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
-            )
-            .append_pair("resource", &metadata.resource);
+            );
+        if let Some(resource) = &metadata.resource {
+            pairs.append_pair("resource", resource);
+        }
         if !metadata.scopes.is_empty() {
             pairs.append_pair("scope", &metadata.scopes.join(" "));
         }
@@ -168,6 +173,7 @@ pub async fn begin(
         verifier,
         redirect,
         client,
+        client_secret,
         token_endpoint: metadata.token_endpoint,
         resource: metadata.resource,
     });
@@ -215,8 +221,9 @@ struct Flow {
     verifier: String,
     redirect: String,
     client: String,
+    client_secret: Option<String>,
     token_endpoint: String,
-    resource: String,
+    resource: Option<String>,
 }
 
 async fn callback(
@@ -282,24 +289,24 @@ async fn complete(flow: &Flow, params: &HashMap<String, String>) -> Result<()> {
         params.get("state") == Some(&flow.state),
         "The sign-in returned a different state. Try again."
     );
-    let tokens = token_request(
-        &flow.token_endpoint,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &flow.redirect),
-            ("client_id", &flow.client),
-            ("code_verifier", &flow.verifier),
-            ("resource", &flow.resource),
-        ],
-    )
-    .await?;
+    let mut form: Vec<(&str, &str)> = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &flow.redirect),
+        ("client_id", &flow.client),
+        ("code_verifier", &flow.verifier),
+    ];
+    if let Some(secret) = flow.client_secret.as_deref() {
+        form.push(("client_secret", secret));
+    }
+    let tokens = token_request(&flow.token_endpoint, &form, flow.resource.as_deref()).await?;
     let grant = keep(
         &flow.server,
         &tokens,
         &flow.client,
+        flow.client_secret.as_deref(),
         &flow.token_endpoint,
-        &flow.resource,
+        flow.resource.as_deref(),
     )
     .await?;
     flow.engine
@@ -316,8 +323,9 @@ async fn keep(
     server: &str,
     tokens: &Value,
     client: &str,
+    client_secret: Option<&str>,
     token_endpoint: &str,
-    resource: &str,
+    resource: Option<&str>,
 ) -> Result<Grant> {
     let grant = Grant {
         access: tokens["access_token"]
@@ -329,22 +337,45 @@ async fn keep(
             .as_u64()
             .map_or(0, |seconds| session_store::now() + seconds * 1000),
         client: client.to_owned(),
+        client_secret: client_secret.map(str::to_owned),
         token_endpoint: token_endpoint.to_owned(),
-        resource: resource.to_owned(),
+        resource: resource.map(str::to_owned),
     };
     let (name, line) = (key(server), serde_json::to_string(&grant)?);
     tokio::task::spawn_blocking(move || Credentials::set(&name, &line)).await??;
     Ok(grant)
 }
 
-async fn token_request(endpoint: &str, form: &[(&str, &str)]) -> Result<Value> {
-    let response = client()?
-        .post(endpoint)
-        .header("Accept", "application/json")
-        .form(form)
-        .send()
-        .await
-        .context("Could not reach the sign-in server.")?;
+async fn token_request(
+    endpoint: &str,
+    base_form: &[(&str, &str)],
+    resource: Option<&str>,
+) -> Result<Value> {
+    let send = |with_resource: bool| {
+        let mut form = base_form.to_vec();
+        if with_resource
+            && let Some(resource) = resource
+        {
+            form.push(("resource", resource));
+        }
+        async move {
+            client()?
+                .post(endpoint)
+                .header("Accept", "application/json")
+                .form(&form)
+                .send()
+                .await
+                .context("Could not reach the sign-in server.")
+        }
+    };
+    let mut response = send(resource.is_some()).await?;
+    // Some OAuth 2.0 servers reject RFC 8707 `resource` on token exchange; retry once without it.
+    if response.status() == StatusCode::BAD_REQUEST && resource.is_some() {
+        let fallback = send(false).await?;
+        if fallback.status().is_success() {
+            response = fallback;
+        }
+    }
     // Never show token endpoint bodies: they can contain credentials.
     ensure!(
         response.status().is_success(),
@@ -356,7 +387,7 @@ async fn token_request(endpoint: &str, form: &[(&str, &str)]) -> Result<Value> {
 
 #[derive(Debug, PartialEq)]
 struct Metadata {
-    resource: String,
+    resource: Option<String>,
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: Option<String>,
@@ -415,32 +446,41 @@ async fn discover(url: &str) -> Result<Metadata> {
         }
     }
     let authorization = authorization.context("This server doesn't say where to sign in.")?;
-    metadata(url, resource.as_ref(), &authorization)
+    metadata(url, resource.as_ref(), challenge.as_deref(), &authorization)
 }
 
-fn metadata(url: &str, resource: Option<&Value>, authorization: &Value) -> Result<Metadata> {
+fn metadata(
+    _url: &str,
+    resource: Option<&Value>,
+    challenge: Option<&str>,
+    authorization: &Value,
+) -> Result<Metadata> {
     let text = |value: &Value, field: &str| value[field].as_str().map(str::to_owned);
+    let mut scopes: Vec<String> = resource
+        .and_then(|found| found["scopes_supported"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    if scopes.is_empty()
+        && let Some(scope) = challenge.and_then(|hdr| challenge_param(hdr, "scope"))
+    {
+        scopes = scope.split_whitespace().map(str::to_owned).collect();
+    }
     Ok(Metadata {
-        resource: resource
-            .and_then(|found| text(found, "resource"))
-            .unwrap_or_else(|| url.to_owned()),
+        resource: resource.and_then(|found| text(found, "resource")),
         authorization_endpoint: text(authorization, "authorization_endpoint")
             .context("The sign-in server has no authorization endpoint.")?,
         token_endpoint: text(authorization, "token_endpoint")
             .context("The sign-in server has no token endpoint.")?,
         registration_endpoint: text(authorization, "registration_endpoint"),
-        scopes: resource
-            .and_then(|found| found["scopes_supported"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
+        scopes,
     })
 }
 
 /// Registers Cryzo with the authorization server as a public client for this redirect.
-async fn register(metadata: &Metadata, redirect: &str) -> Result<String> {
+async fn register(metadata: &Metadata, redirect: &str) -> Result<(String, Option<String>)> {
     let endpoint = metadata.registration_endpoint.as_deref().context(
         "This server doesn't let apps register to sign in. Add it with a token instead.",
     )?;
@@ -448,7 +488,7 @@ async fn register(metadata: &Metadata, redirect: &str) -> Result<String> {
         .post(endpoint)
         .json(&json!({
             "client_name":"Cryzo",
-            "client_uri":"https://www.cryzo.me",
+            "client_uri":"https://cryzo.dev",
             "redirect_uris":[redirect],
             "grant_types":["authorization_code","refresh_token"],
             "response_types":["code"],
@@ -463,15 +503,25 @@ async fn register(metadata: &Metadata, redirect: &str) -> Result<String> {
         response.status().as_u16()
     );
     let registered: Value = response.json().await?;
-    registered["client_id"]
+    let client_id = registered["client_id"]
         .as_str()
         .map(str::to_owned)
-        .context("The sign-in server returned no client ID.")
+        .context("The sign-in server returned no client ID.")?;
+    let client_secret = registered["client_secret"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Ok((client_id, client_secret))
 }
 
 /// The `resource_metadata` parameter of a `WWW-Authenticate: Bearer` challenge.
 fn resource_metadata_url(header: &str) -> Option<String> {
-    let start = header.find("resource_metadata=")? + "resource_metadata=".len();
+    challenge_param(header, "resource_metadata")
+}
+
+fn challenge_param(header: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let start = header.find(&needle)? + needle.len();
     let rest = &header[start..];
     let value = match rest.strip_prefix('"') {
         Some(quoted) => &quoted[..quoted.find('"')?],
@@ -564,21 +614,28 @@ mod tests {
     }
 
     #[test]
-    fn metadata_falls_back_to_the_server_url_as_resource() {
+    fn metadata_uses_resource_and_challenge_scope_when_present() {
         let authorization = json!({"authorization_endpoint":"https://a.example/authorize","token_endpoint":"https://a.example/token","registration_endpoint":"https://a.example/register"});
-        let found = metadata("https://mcp.example.com/mcp", None, &authorization).unwrap();
-        assert_eq!(found.resource, "https://mcp.example.com/mcp");
-        assert!(found.scopes.is_empty());
+        let found = metadata(
+            "https://mcp.example.com/mcp",
+            None,
+            Some(r#"Bearer error="invalid_token", scope="mcp:read mcp:write""#),
+            &authorization,
+        )
+        .unwrap();
+        assert_eq!(found.resource, None);
+        assert_eq!(found.scopes, ["mcp:read", "mcp:write"]);
         let resource =
             json!({"resource":"https://mcp.example.com","scopes_supported":["read","write"]});
         let found = metadata(
             "https://mcp.example.com/mcp",
             Some(&resource),
+            None,
             &authorization,
         )
         .unwrap();
-        assert_eq!(found.resource, "https://mcp.example.com");
+        assert_eq!(found.resource.as_deref(), Some("https://mcp.example.com"));
         assert_eq!(found.scopes, ["read", "write"]);
-        assert!(metadata("https://x", None, &json!({})).is_err());
+        assert!(metadata("https://x", None, None, &json!({})).is_err());
     }
 }

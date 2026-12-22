@@ -52,7 +52,7 @@ const Installed = Schema.Struct({
   enabled: Schema.Boolean,
   file: Schema.NullOr(Schema.String),
   project: Schema.Boolean,
-  status: Schema.Literals(["connected", "needs_auth", "failed", "off"]),
+  status: Schema.Literals(["connected", "connecting", "needs_auth", "failed", "off"]),
   error: Schema.NullOr(Schema.String),
   tools: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
 })
@@ -129,6 +129,7 @@ export function McpMarketplace(props: { directory?: string }) {
     category: "",
     pending: "",
     signing: "",
+    autoSignIn: "",
     error: "",
     expanded: "",
     registry: "",
@@ -189,10 +190,47 @@ export function McpMarketplace(props: { directory?: string }) {
     void refetch()
   }
 
+  // Poll while any installed server is connecting in the background; auto-start OAuth if the
+  // server the user just added settles on `needs_auth`.
+  createEffect(() => {
+    const connecting = installed().some((server) => server.status === "connecting")
+    if (state.autoSignIn) {
+      const target = installed().find((server) => server.id === state.autoSignIn)
+      if (target && target.status !== "connecting") {
+        setState("autoSignIn", "")
+        if (target.status === "needs_auth" && target.url && !state.signing) void signIn(target)
+      }
+    }
+    if (!connecting) return
+    const timer = setTimeout(() => {
+      if (alive) void refetch()
+    }, 1500)
+    onCleanup(() => clearTimeout(timer))
+  })
+
+  const maybeSignIn = (result: List | undefined, id?: string) => {
+    if (!result) return
+    const added = id
+      ? result.installed.find((server) => server.id === id)
+      : result.installed.find((server) => !installed().some((prev) => prev.id === server.id))
+    if (!added || !added.url) return
+    if (added.status === "needs_auth") void signIn(added)
+    else if (added.status === "connecting") setState("autoSignIn", added.id)
+  }
+
   const add = async (entry: Entry, secrets: Record<string, string> = {}) => {
     const result = await run(entry.id, () => api("/install", { method: "POST", body: { catalog: entry.id, secrets } }))
-    const added = result?.installed.find((server) => server.id === entry.id)
-    if (added?.status === "needs_auth" && added.url) void signIn(added)
+    maybeSignIn(result, entry.id)
+  }
+
+  const addCustomResult = (result: List) => {
+    const before = new Set(installed().map((server) => server.id))
+    const added = result.installed.find((server) => !before.has(server.id))
+    mutate(result)
+    if (added?.url) {
+      if (added.status === "needs_auth") void signIn(added)
+      else if (added.status === "connecting") setState("autoSignIn", added.id)
+    }
   }
 
   const choose = (entry: Entry) => {
@@ -206,7 +244,7 @@ export function McpMarketplace(props: { directory?: string }) {
     if (!link || !current()) return
     clearInstallLink()
     if (link === "invalid") return setState("error", language.t("mcp.link.invalid"))
-    dialog.show(() => <DialogLink link={link} directory={props.directory} onAdded={mutate} />)
+    dialog.show(() => <DialogLink link={link} directory={props.directory} onAdded={addCustomResult} />)
   })
 
   const editFile = (project: boolean) => void api("/file", { method: "POST", body: { project } }).catch(fail)
@@ -234,7 +272,7 @@ export function McpMarketplace(props: { directory?: string }) {
               size="small"
               variant="neutral"
               disabled={!current()}
-              onClick={() => dialog.show(() => <DialogCustom directory={props.directory} onAdded={mutate} />)}
+              onClick={() => dialog.show(() => <DialogCustom directory={props.directory} onAdded={addCustomResult} />)}
             >
               {language.t("mcp.marketplace.custom")}
             </Button>
@@ -279,7 +317,7 @@ export function McpMarketplace(props: { directory?: string }) {
                         <span class="flex items-center gap-1.5 text-12-regular text-v2-text-text-muted">
                           <span
                             class="mcp-status-dot"
-                            data-status={server.status === "off" ? "disabled" : server.status}
+                            data-status={server.status === "off" ? "disabled" : server.status === "connecting" ? "needs_auth" : server.status}
                             aria-hidden="true"
                           />
                           <Show
@@ -290,9 +328,11 @@ export function McpMarketplace(props: { directory?: string }) {
                                 fallback={language.t(
                                   server.status === "off"
                                     ? "mcp.status.disabled"
-                                    : server.status === "needs_auth"
-                                      ? "mcp.status.needs_auth"
-                                      : "mcp.status.failed",
+                                    : server.status === "connecting"
+                                      ? "mcp.status.connecting"
+                                      : server.status === "needs_auth"
+                                        ? "mcp.status.needs_auth"
+                                        : "mcp.status.failed",
                                 )}
                               >
                                 {language.plural("mcp.marketplace.tools", server.tools.length)}
@@ -311,8 +351,18 @@ export function McpMarketplace(props: { directory?: string }) {
                         </span>
                       </div>
                       <div class="flex shrink-0 items-center gap-2">
-                        <Show when={state.pending === server.id || state.signing === server.id}>
+                        <Show when={state.pending === server.id || state.signing === server.id || server.status === "connecting"}>
                           <Loader />
+                        </Show>
+                        <Show when={server.status === "failed" && state.pending !== server.id}>
+                          <Button
+                            size="small"
+                            variant="neutral"
+                            disabled={!!state.pending}
+                            onClick={() => void run(server.id, () => api(`/${server.id}/retry`, { method: "POST" }))}
+                          >
+                            {language.t("mcp.marketplace.retry")}
+                          </Button>
                         </Show>
                         <Show when={server.status === "connected" && server.tools.length}>
                           <Button
@@ -493,11 +543,17 @@ export function McpMarketplace(props: { directory?: string }) {
                                 size="small"
                                 variant="neutral"
                                 disabled={!!state.pending}
-                                onClick={() =>
-                                  void run(entry.name, () =>
-                                    api("/custom", { method: "POST", body: { name: entry.title, url: url() } }),
+                                onClick={async () => {
+                                  const before = new Set(installed().map((server) => server.id))
+                                  const result = await run(entry.name, () =>
+                                    api("/custom", {
+                                      method: "POST",
+                                      body: { name: entry.title.slice(0, 40), url: url() },
+                                    }),
                                   )
-                                }
+                                  const added = result?.installed.find((server) => !before.has(server.id))
+                                  if (added) maybeSignIn(result, added.id)
+                                }}
                               >
                                 {language.t("mcp.marketplace.add")}
                               </Button>

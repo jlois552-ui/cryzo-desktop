@@ -30,8 +30,8 @@ pub const MODELS: &[&str] = &[
 /// The frontier models paid plans unlock, after the free ones in the picker. They run through the
 /// same gateway, which spends the account's credits; `paidModelIDs` in the gateway is the same list.
 pub const PAID_MODELS: &[&str] = &[
-    "anthropic/claude-opus-5.5",
-    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-opus-5.6",
+    "anthropic/claude-sonnet-5.6",
     "openai/gpt-6.3-astra",
     "openai/gpt-6.2-sol",
     "google/gemini-4-hydrogen",
@@ -39,6 +39,89 @@ pub const PAID_MODELS: &[&str] = &[
     "google/gemini-4-carbon",
     "google/gemini-4-neon",
 ];
+
+const SAVED_MODELS: &str = "cryzo-models.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelList {
+    pub free: Vec<String>,
+    pub paid: Vec<String>,
+}
+
+impl ModelList {
+    pub fn builtin() -> Self {
+        Self {
+            free: MODELS.iter().map(|id| (*id).to_owned()).collect(),
+            paid: PAID_MODELS.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    pub fn load_saved(directory: &std::path::Path) -> Self {
+        std::fs::read_to_string(directory.join(SAVED_MODELS))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
+            .filter(Self::valid)
+            .unwrap_or_else(Self::builtin)
+    }
+
+    fn valid(&self) -> bool {
+        !self.free.is_empty()
+            && self.free.len() <= 64
+            && self.paid.len() <= 64
+            && self
+                .free
+                .iter()
+                .chain(&self.paid)
+                .all(|id| !id.is_empty() && id.len() <= 120)
+    }
+
+    pub fn from_gateway_json(value: &Value) -> Option<Self> {
+        let items = value["data"].as_array()?;
+        let mut free = Vec::new();
+        let mut paid = Vec::new();
+        for item in items {
+            let Some(id) = item["id"].as_str() else {
+                continue;
+            };
+            match item["tier"].as_str() {
+                Some("free") => free.push(id.to_owned()),
+                Some("paid") => paid.push(id.to_owned()),
+                _ => {
+                    if MODELS.contains(&id) {
+                        free.push(id.to_owned());
+                    } else {
+                        paid.push(id.to_owned());
+                    }
+                }
+            }
+        }
+        let list = Self { free, paid };
+        list.valid().then_some(list)
+    }
+
+    pub fn save(&self, directory: &std::path::Path) -> Result<()> {
+        let partial = directory.join(format!("{SAVED_MODELS}.partial"));
+        std::fs::write(&partial, serde_json::to_vec(self)?)?;
+        std::fs::rename(&partial, directory.join(SAVED_MODELS))?;
+        Ok(())
+    }
+
+    /// Fetches Cryzo's current free and paid model list from the gateway and caches it locally so
+    /// new models reach installed desktops without waiting for an app release.
+    pub async fn fetch(directory: &std::path::Path) -> Result<Self> {
+        let base = gateway()?;
+        let response = client()?
+            .get(format!("{base}/catalog/models"))
+            .send()
+            .await?
+            .error_for_status()?;
+        let value: Value = response.json().await?;
+        let list = Self::from_gateway_json(&value)
+            .context("the live Cryzo model list looks incomplete")?;
+        list.save(directory)?;
+        Ok(list)
+    }
+}
 
 pub struct Attempt {
     code: String,
@@ -108,21 +191,27 @@ pub fn issued_by(entry: &serde_json::Value, origin: &str) -> bool {
 }
 
 pub fn configure(catalog: &mut Catalog) {
+    configure_with(catalog, &ModelList::builtin());
+}
+
+pub fn configure_with(catalog: &mut Catalog, list: &ModelList) {
+    catalog.providers.retain(|p| p.id != "cryzo");
     let Some(openrouter) = catalog.providers.iter().find(|p| p.id == "openrouter") else {
         return;
     };
     // Each model is its own family, so the picker shows all of them rather than only the newest
     // Nemotron. A model the catalog doesn't know yet appears once the live catalog refreshes.
-    let models = MODELS
+    let models = list
+        .free
         .iter()
-        .chain(PAID_MODELS)
+        .chain(&list.paid)
         .filter_map(|id| openrouter.models.iter().find(|m| m.id == *id))
         .cloned()
         .map(|mut model| {
             model.details["family"] = json!(model.id);
             // Free-tier models cost the user nothing, so they carry no price; plan models keep
             // theirs, which is what the picker reads to tag them. Nor does a name say "(free)".
-            if MODELS.contains(&model.id.as_str()) {
+            if list.free.iter().any(|id| id == &model.id) {
                 model.details["cost"] = Value::Null;
             }
             model.name = model.name.trim_end_matches(" (free)").to_owned();
@@ -402,8 +491,10 @@ async fn status(
                 .map_err(error)?
                 .iter()
                 .filter_map(|m| m["id"].as_str())
-                .filter(|id| MODELS.contains(id) || PAID_MODELS.contains(id))
                 .collect();
+            if let Some(list) = ModelList::from_gateway_json(&catalog) {
+                engine.apply_cryzo_models(&list);
+            }
             let metadata = json!({"id":"available","models":ids});
             Credentials::set("cryzo", token).map_err(error)?;
             engine
@@ -478,7 +569,8 @@ pub fn validate_variant(catalog: &Catalog, reference: &Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::issued_by;
+    use super::{ModelList, configure_with, issued_by};
+    use crate::catalog::Catalog;
     use serde_json::json;
 
     fn credential(gateway: &str) -> serde_json::Value {
@@ -502,5 +594,31 @@ mod tests {
             "https://benevolent-rhinoceros-399.convex.site"
         ));
         assert!(!issued_by(&json!({"value":{}}), new));
+    }
+
+    #[test]
+    fn live_gateway_model_list_parses_persists_and_reconfigures_catalog() {
+        let payload = json!({
+            "object": "list",
+            "data": [
+                {"id": "deepseek/deepseek-v4.1-flash-1214", "object": "model", "owned_by": "cryzo", "tier": "free"},
+                {"id": "openai/gpt-6.2-sol", "object": "model", "owned_by": "cryzo", "tier": "paid"}
+            ]
+        });
+        let list = ModelList::from_gateway_json(&payload).expect("valid gateway list");
+        assert_eq!(list.free, vec!["deepseek/deepseek-v4.1-flash-1214"]);
+        assert_eq!(list.paid, vec!["openai/gpt-6.2-sol"]);
+
+        let temp = tempfile::tempdir().unwrap();
+        list.save(temp.path()).unwrap();
+        assert_eq!(ModelList::load_saved(temp.path()), list);
+
+        let mut catalog = Catalog::load().unwrap();
+        configure_with(&mut catalog, &list);
+        let cryzo = catalog.providers.iter().find(|p| p.id == "cryzo").unwrap();
+        assert!(cryzo.models.iter().all(|m| m.id == "deepseek/deepseek-v4.1-flash-1214" || m.id == "openai/gpt-6.2-sol"));
+        if let Some(free) = cryzo.models.iter().find(|m| m.id == "deepseek/deepseek-v4.1-flash-1214") {
+            assert!(free.details["cost"].is_null());
+        }
     }
 }

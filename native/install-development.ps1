@@ -1,10 +1,12 @@
 # -Release installs the optimized build (cargo build --release), which is much faster on large chats.
-param([switch]$NoLaunch, [switch]$Release)
+# -Name installs beside the others under another name, with its own shortcuts. -Source is the executable to install.
+param([switch]$NoLaunch, [switch]$Release, [string]$Name = 'Development', [string]$Source)
 $ErrorActionPreference = 'Stop'
 $taskRepo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$taskSource = Join-Path $PSScriptRoot $(if ($Release) { 'target/release/cryzo-desktop.exe' } else { 'target/debug/cryzo-desktop.exe' })
+$taskSource = if ($Source) { $Source } else { Join-Path $PSScriptRoot $(if ($Release) { 'target/release/cryzo-desktop.exe' } else { 'target/debug/cryzo-desktop.exe' }) }
+if ($Name -notmatch '^[A-Za-z]+$') { throw 'The name can only have letters.' }
 if (-not (Test-Path -LiteralPath $taskSource)) { throw 'Build the desktop executable first.' }
-$taskInstall = Join-Path $env:LOCALAPPDATA 'Programs/CryzoDevelopment'
+$taskInstall = Join-Path $env:LOCALAPPDATA "Programs/Cryzo$Name"
 $null = New-Item -ItemType Directory -Path $taskInstall -Force
 $taskExe = Join-Path $taskInstall 'Cryzo.exe'
 if (Get-Process -Name Cryzo -ErrorAction SilentlyContinue | Where-Object Path -EQ $taskExe) {
@@ -18,6 +20,12 @@ if (Get-Process -Name Cryzo -ErrorAction SilentlyContinue | Where-Object Path -E
     Copy-Item -LiteralPath $taskExe -Destination (Join-Path $taskInstall 'Cryzo.previous.exe') -Force
 }
 Copy-Item -LiteralPath $taskSource -Destination $taskExe -Force
+# The executable doesn't start without the loader the build leaves beside it. An open copy may hold the same one.
+$taskLoader = Join-Path (Split-Path $taskSource) 'WebView2Loader.dll'
+$taskInstalledLoader = Join-Path $taskInstall 'WebView2Loader.dll'
+if (-not (Test-Path -LiteralPath $taskInstalledLoader) -or (Get-FileHash -LiteralPath $taskLoader).Hash -ne (Get-FileHash -LiteralPath $taskInstalledLoader).Hash) {
+    Copy-Item -LiteralPath $taskLoader -Destination $taskInstalledLoader -Force
+}
 Copy-Item -LiteralPath (Join-Path $taskRepo 'packages/desktop-tauri/src-tauri/icons/icon.ico') -Destination (Join-Path $taskInstall 'Cryzo.ico') -Force
 $taskGcc = Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin'
 if (Test-Path -LiteralPath (Join-Path $taskGcc 'objdump.exe')) {
@@ -31,8 +39,8 @@ if (Test-Path -LiteralPath (Join-Path $taskGcc 'objdump.exe')) {
         }
     }
 }
-@'
-Cryzo Development - local Tauri/Rust test build
+@"
+Cryzo $Name - local Tauri/Rust test build
 
 The interface uses the original OpenCode application with Cryzo branding.
 Open a local project, connect a supported API-key provider, and choose a model.
@@ -45,10 +53,10 @@ can be connected through Manage models > Connect provider. Special provider
 authentication, SSH/WSL, Team and Store distribution remain pending.
 No signed public release is implied. Your previous executable is preserved
 beside Cryzo.exe. Existing application data is retained.
-'@ | Set-Content -LiteralPath (Join-Path $taskInstall 'READ-ME.txt') -Encoding utf8
+"@ | Set-Content -LiteralPath (Join-Path $taskInstall 'READ-ME.txt') -Encoding utf8
 $taskShell = New-Object -ComObject WScript.Shell
 foreach ($taskFolder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
-    $taskLink = $taskShell.CreateShortcut((Join-Path $taskFolder 'Cryzo Development.lnk'))
+    $taskLink = $taskShell.CreateShortcut((Join-Path $taskFolder "Cryzo $Name.lnk"))
     $taskLink.TargetPath = $taskExe
     $taskLink.WorkingDirectory = $taskInstall
     $taskLink.IconLocation = Join-Path $taskInstall 'Cryzo.ico'

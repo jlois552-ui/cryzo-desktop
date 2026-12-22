@@ -163,8 +163,8 @@ export function CryzoPlan() {
                       <p class="settings-provider-description" data-slot="cryzo-plan-estimate">
                         {language.t("billing.estimate", {
                           deepseek: String(left()["deepseek/deepseek-v4.1-flash-1214"] ?? 0),
-                          sonnet: String(left()["anthropic/claude-sonnet-5.5"] ?? 0),
-                          opus: String(left()["anthropic/claude-opus-5.5"] ?? 0),
+                          sonnet: String(left()["anthropic/claude-sonnet-5.6"] ?? left()["anthropic/claude-sonnet-5.5"] ?? 0),
+                          opus: String(left()["anthropic/claude-opus-5.6"] ?? left()["anthropic/claude-opus-5.5"] ?? 0),
                         })}
                       </p>
                     )}

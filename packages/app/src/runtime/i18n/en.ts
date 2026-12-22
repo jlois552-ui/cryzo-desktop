@@ -382,6 +382,7 @@ export const dict = {
   "dialog.fork.description": "Edit an earlier message in a new session",
 
   "mcp.status.connected": "Connected",
+  "mcp.status.connecting": "Connecting...",
   "mcp.status.failed": "Failed",
   "mcp.status.needs_auth": "Needs auth",
   "mcp.status.disabled": "Disabled",
@@ -416,25 +417,25 @@ export const dict = {
   "server.connect.link": "Pairing link",
   "server.connect.link.placeholder": "http://192.168.1.2:4096/auth/connect/…",
   "server.connect.link.invalid":
-    "Paste the full pairing link from opencode pair, or from Settings → Pairing on the server's computer.",
+    "Paste the full pairing link from Settings → Remote Control on the host computer.",
   "server.connect.password.prompt": "No pairing link?",
   "server.connect.password.use": "Use password",
-  "server.connect.password.hint": "To see it, run opencode service get password on the server's computer.",
+  "server.connect.password.hint": "Enter the server password configured on the host computer.",
   "server.connect.link.prompt": "Have a pairing link?",
   "server.connect.link.use": "Use pairing link",
   "server.connect.button": "Connect",
   "server.connect.address.invalid": "Enter a valid HTTP or HTTPS server address.",
   "server.connect.failed": "Could not connect. Check the server address and password, then try again.",
-  "server.connect.pair.link": "Run this command on the server's computer to get a pairing link and QR code.",
+  "server.connect.pair.link": "Open Settings → Remote Control on the host computer to get a pairing link and QR code.",
   "server.connect.scan": "Scan QR code",
-  "server.connect.scan.description": "Point your camera at the QR code shown by opencode pair.",
-  "server.connect.scan.invalid": "This is not an Cryzo pairing code. Scan the code shown by opencode pair.",
+  "server.connect.scan.description": "Point your camera at the Cryzo pairing QR code.",
+  "server.connect.scan.invalid": "This is not a Cryzo pairing code. Scan the QR code shown in Settings → Remote Control.",
   "server.connect.scan.failed": "This browser could not read the QR code. Enter your connection details manually.",
-  "server.connect.link.expired": "This pairing link expired or was already used. Run opencode pair to get a new one.",
+  "server.connect.link.expired": "This pairing link expired or was already used. Generate a new one in Settings → Remote Control.",
   "server.connect.link.unreachable":
     "Could not reach {{url}}. Check that this device can reach the server, then try again.",
   "server.connect.link.legacy":
-    "This pairing code is from an older version of Cryzo. Update Cryzo on the server, then run opencode pair again.",
+    "This pairing code is from an older version of Cryzo. Update Cryzo on the host computer and try again.",
   "server.connect.camera": "Pairing camera",
   "server.connect.camera.starting": "Opening camera…",
   "server.connect.mixedContent":
@@ -454,7 +455,7 @@ export const dict = {
   "dialog.server.menu.show": "Show in project list",
 
   "server.row.incompatible":
-    "This server is running OpenCode {{version}}, which isn't compatible with this app. Upgrade it to OpenCode V2 to continue.",
+    "This server is running an incompatible version ({{version}}). Update Cryzo to continue.",
 
   "dialog.project.edit.title": "Edit project",
   "dialog.project.edit.icon": "Icon",
@@ -596,7 +597,7 @@ export const dict = {
   "session.error.notFound.closeTab": "Close Tab",
   "session.error.incompatible": "This server version isn't supported",
   "session.error.incompatible.description":
-    "{{server}} is running OpenCode {{version}}, which isn't compatible with this app. Upgrade the server to OpenCode V2 to continue.",
+    "{{server}} is running an incompatible version ({{version}}). Update Cryzo to continue.",
   "session.error.unreachable": "Can't reach this server",
   "session.error.unreachable.description":
     "{{server}} isn't responding, so this session can't load. It will open automatically once the server is reachable again.",

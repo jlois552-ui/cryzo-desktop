@@ -82,7 +82,8 @@ impl Engine {
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
         let mut catalog = Catalog::load_saved(&directory)?;
-        crate::free_tier::configure(&mut catalog);
+        let cryzo_models = crate::free_tier::ModelList::load_saved(&directory);
+        crate::free_tier::configure_with(&mut catalog, &cryzo_models);
         Ok(Self {
             #[cfg(test)]
             fixture_provider: None,
@@ -116,10 +117,29 @@ impl Engine {
         self.catalog.read().unwrap().clone()
     }
 
-    /// Puts a catalog in use, with Cryzo Free's models added.
+    /// Puts a catalog in use, with Cryzo's saved or built-in models added.
     pub fn set_catalog(&self, mut catalog: Catalog) {
-        crate::free_tier::configure(&mut catalog);
+        let cryzo_models = crate::free_tier::ModelList::load_saved(&self.directory);
+        crate::free_tier::configure_with(&mut catalog, &cryzo_models);
         *self.catalog.write().unwrap() = Arc::new(catalog);
+        for kind in ["provider.updated", "model.updated"] {
+            let _ = self
+                .desktop_events
+                .send(crate::desktop_api::event(kind, serde_json::json!({})));
+        }
+    }
+
+    /// Reapplies Cryzo's free/paid model list onto the current catalog and notifies open windows.
+    pub fn apply_cryzo_models(&self, list: &crate::free_tier::ModelList) {
+        let _ = list.save(&self.directory);
+        let mut catalog = (*self.catalog()).clone();
+        crate::free_tier::configure_with(&mut catalog, list);
+        *self.catalog.write().unwrap() = Arc::new(catalog);
+        for kind in ["provider.updated", "model.updated"] {
+            let _ = self
+                .desktop_events
+                .send(crate::desktop_api::event(kind, serde_json::json!({})));
+        }
     }
 
     /// Keeps the model catalog current while Cryzo runs: fetched now and every hour after, so a
@@ -173,8 +193,14 @@ impl Engine {
                 let Some(current) = engine.upgrade() else {
                     return;
                 };
-                if let Ok(catalog) = Catalog::fetch(&current.directory).await {
+                let (catalog_res, cryzo_res) = tokio::join!(
+                    Catalog::fetch(&current.directory),
+                    crate::free_tier::ModelList::fetch(&current.directory),
+                );
+                if let Ok(catalog) = catalog_res {
                     current.set_catalog(catalog);
+                } else if let Ok(list) = cryzo_res {
+                    current.apply_cryzo_models(&list);
                 }
                 drop(current);
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;

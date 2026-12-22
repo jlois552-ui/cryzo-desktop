@@ -587,17 +587,17 @@ pub async fn desktop_call(
             if !allowed {
                 return Ok(json!(false));
             }
-            // The parsed URL goes to the OS handler as one argument, never through a shell.
+            // The parsed URL goes to the OS handler without a shell. On Windows, ShellExecuteW
+            // handles long OAuth URLs with '&' query parameters cleanly (rundll32 truncates them).
             #[cfg(windows)]
-            let mut command = {
-                let mut command = std::process::Command::new("rundll32");
-                command.arg("url.dll,FileProtocolHandler");
-                command
-            };
+            {
+                return Ok(json!(open_url_windows(url.as_str())));
+            }
             #[cfg(target_os = "macos")]
             let mut command = std::process::Command::new("open");
             #[cfg(all(unix, not(target_os = "macos")))]
             let mut command = std::process::Command::new("xdg-open");
+            #[cfg(not(windows))]
             Ok(json!(command.arg(url.as_str()).spawn().is_ok()))
         }
         "AppRelaunch" => { app.restart() }
@@ -607,6 +607,32 @@ pub async fn desktop_call(
         "AppSetNativeTranslations" | "WindowSetTrafficLightsPosition" | "AppSetBackgroundColor" => Ok(Value::Null),
         _ => Err(format!("Native desktop operation is not implemented: {tag}")),
     }
+}
+
+#[cfg(windows)]
+fn open_url_windows(url: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    let wide = |text: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let verb = wide("open");
+    let target = wide(url);
+    // ShellExecuteW returns a value > 32 on success.
+    unsafe { ShellExecuteW(0, verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), 1) > 32 }
 }
 
 fn resolve_application(name: &str) -> Option<String> {

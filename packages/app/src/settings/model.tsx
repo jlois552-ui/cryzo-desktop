@@ -133,7 +133,7 @@ const generalSchema = Persistence.struct({
   newIcons: Schema.Boolean,
   // The "New model picker" design experiment, off until it ships.
   newModelPicker: Schema.Boolean,
-  // Optional features (see @/addons) stay hidden until turned on.
+  // Optional features (see @/addons), shown by the builds that include them unless turned off.
   showAddons: Schema.Boolean,
   mobileTitlebarPosition: Schema.Literals(["top", "bottom"]),
   // Owned by the review plugin, which copies it out once; kept so settings rewrites cannot drop it first.
@@ -305,7 +305,7 @@ export const defaultSettings: Settings = {
     timelineWidth: "comfortable",
     newIcons: false,
     newModelPicker: false,
-    showAddons: false,
+    showAddons: addonsBuild,
     mobileTitlebarPosition: "top",
     followUpBehavior: "steer",
   },

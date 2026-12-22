@@ -230,7 +230,7 @@ export const DialogConnectProvider: Component<{
 }
 
 // Same groups and order as the TUI's integration list.
-const POPULAR = ["nvidia", "openrouter", "opencode", "opencode-go", "openai", "github-copilot", "anthropic", "google"]
+const POPULAR = ["openai", "anthropic", "google", "openrouter", "nvidia", "github-copilot"]
 
 function ProviderPicker(props: { directory?: string; onSelect: (provider: string) => void; onPrepare?: () => void }) {
   const integrations = useIntegrations(() => props.directory)

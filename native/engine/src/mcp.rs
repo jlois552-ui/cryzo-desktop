@@ -345,6 +345,8 @@ fn hex(bytes: &[u8]) -> String {
 #[derive(Default)]
 pub struct Servers {
     live: Mutex<HashMap<String, Arc<Live>>>,
+    /// Server IDs currently opening in the background so `GET /api/cryzo/mcp` never blocks.
+    connecting: Mutex<HashSet<String>>,
     /// (session, server, tool) calls the user allowed for the rest of a conversation.
     allowed: std::sync::Mutex<HashSet<(String, String, String)>>,
     pub(crate) auth: crate::mcp_oauth::Auth,
@@ -453,6 +455,54 @@ pub async fn disconnect(engine: &Engine, server: &str) {
     engine.mcp.live.lock().await.remove(server);
 }
 
+/// Returns a fresh cached state immediately, or starts connecting in the background so the
+/// marketplace never stalls on slow local (`npx`) or unreachable servers.
+async fn cached_or_start(engine: &Arc<Engine>, config: &Config) -> Option<Arc<Live>> {
+    if let Some(found) = engine.mcp.live.lock().await.get(&config.id)
+        && found.config == *config
+        && (matches!(found.state, Status::Connected) || found.at.elapsed() < Duration::from_secs(5))
+    {
+        return Some(found.clone());
+    }
+    let mut connecting = engine.mcp.connecting.lock().await;
+    if connecting.insert(config.id.clone()) {
+        let engine = Arc::clone(engine);
+        let config = config.clone();
+        tokio::spawn(async move {
+            let _ = live(&engine, &config, Duration::ZERO).await;
+            engine.mcp.connecting.lock().await.remove(&config.id);
+        });
+    }
+    None
+}
+
+/// Starts connecting one server and waits briefly (up to 3s) so fast remote servers settle
+/// immediately on click while slow local installs (`npx`) stay non-blocking.
+async fn connect_briefly(engine: &Arc<Engine>, id: &str, root: Option<&std::path::Path>) {
+    let Ok(configs) = servers(&engine.store, root) else {
+        return;
+    };
+    let Some(config) = configs.into_iter().find(|c| c.id == id && c.enabled) else {
+        return;
+    };
+    {
+        let mut connecting = engine.mcp.connecting.lock().await;
+        if !connecting.insert(config.id.clone()) {
+            return;
+        }
+    }
+    let done = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&done);
+    let bg_engine = Arc::clone(engine);
+    let bg_config = config.clone();
+    tokio::spawn(async move {
+        let _ = live(&bg_engine, &bg_config, Duration::ZERO).await;
+        bg_engine.mcp.connecting.lock().await.remove(&bg_config.id);
+        notify.notify_waiters();
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(3), done.notified()).await;
+}
+
 async fn open(engine: &Engine, config: &Config) -> Result<Link> {
     let values = secrets(&config.id).await;
     if let Some(url) = &config.url {
@@ -482,13 +532,25 @@ async fn open(engine: &Engine, config: &Config) -> Result<Link> {
         .command
         .as_deref()
         .context("This server has no URL or command.")?;
-    let env = config
+    let mut env: BTreeMap<String, String> = config
         .secrets
         .iter()
         .filter(|secret| secret.header.is_none())
         .filter_map(|secret| Some((secret.name.clone(), values.get(&secret.name)?.clone())))
         .chain(config.env.clone())
         .collect();
+    // `@modelcontextprotocol/server-memory` defaults to writing inside npx's `node_modules`
+    // directory and exits with an error on Windows unless `MEMORY_FILE_PATH` is set.
+    if (config.id == "memory" || config.catalog.as_deref() == Some("memory"))
+        && !env.contains_key("MEMORY_FILE_PATH")
+        && let Some(dir) = home().and_then(|path| path.parent().map(PathBuf::from))
+    {
+        let _ = std::fs::create_dir_all(&dir);
+        env.insert(
+            "MEMORY_FILE_PATH".into(),
+            dir.join("mcp-memory.json").to_string_lossy().into_owned(),
+        );
+    }
     Ok(Link::Stdio(Box::new(
         Stdio::open(command, &config.args, &env).await?,
     )))
@@ -789,7 +851,7 @@ fn negotiated(initialized: &Value) -> Result<String> {
         .as_str()
         .context("The MCP server did not negotiate a version.")?;
     ensure!(
-        matches!(version, VERSION | "2025-03-26" | "2025-11-25"),
+        matches!(version, VERSION | "2024-11-05" | "2025-03-26" | "2025-11-25"),
         "The MCP server uses an unsupported protocol version ({version})."
     );
     Ok(version.to_owned())
@@ -828,7 +890,7 @@ impl Http {
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(300))
-                .redirect(reqwest::redirect::Policy::none())
+                .redirect(reqwest::redirect::Policy::limited(5))
                 .build()?,
             url: url.to_owned(),
             session: None,
@@ -841,8 +903,13 @@ impl Http {
             .await?;
         http.session = response.headers().get("mcp-session-id").cloned();
         http.version = negotiated(&reply(response, &json!(0)).await?)?;
-        http.post(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-            .await?;
+        if let Err(error) = http
+            .post(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await
+            && error.is::<NeedsSignIn>()
+        {
+            return Err(error);
+        }
         Ok(http)
     }
 
@@ -909,7 +976,7 @@ async fn reply(mut response: reqwest::Response, id: &Value) -> Result<Value> {
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/event-stream"));
     let mut body = Vec::new();
     let mut size = 0;
     let mut data = Vec::new();
@@ -1097,9 +1164,62 @@ pub fn router(engine: Arc<Engine>) -> Router {
             get(signin_status).delete(signin_cancel),
         )
         .route("/api/cryzo/mcp/{id}", post(update).delete(remove))
+        .route("/api/cryzo/mcp/{id}/retry", post(retry))
         .route("/api/cryzo/mcp/{id}/signin", post(signin))
         .route("/api/mcp", get(upstream_list))
+        .route("/api/mcp/{name}/connect", post(upstream_connect))
+        .route("/api/mcp/{name}/disconnect", post(upstream_disconnect))
         .with_state(engine)
+}
+
+async fn upstream_connect(
+    State(engine): State<Arc<Engine>>,
+    Path(name): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult {
+    let root = crate::desktop_api::directory(query.as_deref())
+        .ok()
+        .and_then(|d| project(&d.to_string_lossy()));
+    set_enabled(&engine, &name, root.as_deref(), true)
+        .await
+        .map_err(invalid)?;
+    connect_briefly(&engine, &name, root.as_deref()).await;
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn upstream_disconnect(
+    State(engine): State<Arc<Engine>>,
+    Path(name): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult {
+    let root = crate::desktop_api::directory(query.as_deref())
+        .ok()
+        .and_then(|d| project(&d.to_string_lossy()));
+    set_enabled(&engine, &name, root.as_deref(), false)
+        .await
+        .map_err(invalid)?;
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn set_enabled(
+    engine: &Engine,
+    id: &str,
+    root: Option<&std::path::Path>,
+    enabled: bool,
+) -> Result<()> {
+    let mut config = servers(&engine.store, root)?
+        .into_iter()
+        .find(|config| config.id == id)
+        .context("This server isn't installed.")?;
+    config.enabled = enabled;
+    match &config.switch {
+        Some(key) => engine
+            .store
+            .desktop_put_meta(SWITCHES, key, Some(&Value::Bool(enabled)))?,
+        None => save(&engine.store, &config)?,
+    }
+    disconnect(engine, id).await;
+    Ok(())
 }
 
 /// The upstream app's MCP list, which the session's server details panel shows, built from
@@ -1118,7 +1238,7 @@ async fn upstream_list(
         let engine = &engine;
         async move {
             if config.enabled {
-                Some(live(engine, config, Duration::from_secs(5)).await)
+                cached_or_start(engine, config).await
             } else {
                 None
             }
@@ -1129,13 +1249,17 @@ async fn upstream_list(
         .iter()
         .zip(lives)
         .map(|(config, live)| {
-            let status = match live.as_deref().map(|live| &live.state) {
-                None => json!({"status":"disabled"}),
-                Some(Status::NeedsSignIn) => {
-                    json!({"status":"needs_auth","error":"Sign in to this server in Settings > MCP."})
+            let status = if !config.enabled {
+                json!({"status":"disabled"})
+            } else {
+                match live.as_deref().map(|live| &live.state) {
+                    None => json!({"status":"pending"}),
+                    Some(Status::NeedsSignIn) => {
+                        json!({"status":"needs_auth","error":"Sign in to this server in Settings > Extensions > MCPs."})
+                    }
+                    Some(Status::Failed(error)) => json!({"status":"failed","error":error}),
+                    Some(Status::Connected) => json!({"status":"connected"}),
                 }
-                Some(Status::Failed(error)) => json!({"status":"failed","error":error}),
-                Some(Status::Connected) => json!({"status":"connected"}),
             };
             json!({"name":config.id,"title":config.name,"status":status})
         })
@@ -1165,7 +1289,8 @@ impl Where {
     }
 }
 
-/// The catalog and the installed servers with their state. Servers that are on connect first.
+/// The catalog and the installed servers with their state. Never blocks on slow servers:
+/// uncached enabled servers report `connecting` and finish in the background.
 async fn list(State(engine): State<Arc<Engine>>, Query(place): Query<Where>) -> ApiResult {
     let root = place.root();
     let configs = servers(&engine.store, root.as_deref()).map_err(invalid)?;
@@ -1173,7 +1298,7 @@ async fn list(State(engine): State<Arc<Engine>>, Query(place): Query<Where>) -> 
         let engine = &engine;
         async move {
             if config.enabled {
-                Some(live(engine, config, Duration::from_secs(5)).await)
+                cached_or_start(engine, config).await
             } else {
                 None
             }
@@ -1184,18 +1309,22 @@ async fn list(State(engine): State<Arc<Engine>>, Query(place): Query<Where>) -> 
         .iter()
         .zip(lives)
         .map(|(config, live)| {
-            let (status, error, tools) = match live.as_deref().map(|live| (&live.state, live)) {
-                None => ("off", None, Vec::new()),
-                Some((Status::NeedsSignIn, _)) => ("needs_auth", None, Vec::new()),
-                Some((Status::Failed(error), _)) => ("failed", Some(error.clone()), Vec::new()),
-                Some((Status::Connected, live)) => (
-                    "connected",
-                    None,
-                    live.tools
-                        .iter()
-                        .map(|tool| json!({"name":tool.name,"description":tool.description}))
-                        .collect(),
-                ),
+            let (status, error, tools) = if !config.enabled {
+                ("off", None, Vec::new())
+            } else {
+                match live.as_deref().map(|live| (&live.state, live)) {
+                    None => ("connecting", None, Vec::new()),
+                    Some((Status::NeedsSignIn, _)) => ("needs_auth", None, Vec::new()),
+                    Some((Status::Failed(error), _)) => ("failed", Some(error.clone()), Vec::new()),
+                    Some((Status::Connected, live)) => (
+                        "connected",
+                        None,
+                        live.tools
+                            .iter()
+                            .map(|tool| json!({"name":tool.name,"description":tool.description}))
+                            .collect(),
+                    ),
+                }
             };
             let entry = config
                 .catalog
@@ -1246,7 +1375,7 @@ async fn install(
     place: Query<Where>,
     Json(input): Json<Install>,
 ) -> ApiResult {
-    async {
+    let installed_id = async {
         let entry = catalog()
             .iter()
             .find(|entry| entry.id == input.catalog)
@@ -1266,10 +1395,11 @@ async fn install(
         }
         save(&engine.store, &installed(entry))?;
         disconnect(&engine, &entry.id).await;
-        anyhow::Ok(())
+        anyhow::Ok(entry.id.clone())
     }
     .await
     .map_err(invalid)?;
+    connect_briefly(&engine, &installed_id, place.root().as_deref()).await;
     list(State(engine), place).await
 }
 
@@ -1299,7 +1429,7 @@ async fn custom(
     place: Query<Where>,
     Json(input): Json<Custom>,
 ) -> ApiResult {
-    async {
+    let custom_id = async {
         let name = input.name.trim();
         ensure!(
             (1..=40).contains(&name.chars().count()),
@@ -1395,7 +1525,7 @@ async fn custom(
         save(
             &engine.store,
             &Config {
-                id,
+                id: id.clone(),
                 name: name.to_owned(),
                 catalog: None,
                 url,
@@ -1409,10 +1539,12 @@ async fn custom(
                 project: false,
                 switch: None,
             },
-        )
+        )?;
+        anyhow::Ok(id)
     }
     .await
     .map_err(invalid)?;
+    connect_briefly(&engine, &custom_id, place.root().as_deref()).await;
     list(State(engine), place).await
 }
 
@@ -1447,25 +1579,22 @@ async fn update(
     place: Query<Where>,
     Json(input): Json<Update>,
 ) -> ApiResult {
-    async {
-        let mut config = servers(&engine.store, place.root().as_deref())?
-            .into_iter()
-            .find(|config| config.id == id)
-            .context("This server isn't installed.")?;
-        config.enabled = input.enabled;
-        match &config.switch {
-            Some(key) => {
-                engine
-                    .store
-                    .desktop_put_meta(SWITCHES, key, Some(&Value::Bool(input.enabled)))?
-            }
-            None => save(&engine.store, &config)?,
-        }
-        disconnect(&engine, &id).await;
-        anyhow::Ok(())
+    set_enabled(&engine, &id, place.root().as_deref(), input.enabled)
+        .await
+        .map_err(invalid)?;
+    if input.enabled {
+        connect_briefly(&engine, &id, place.root().as_deref()).await;
     }
-    .await
-    .map_err(invalid)?;
+    list(State(engine), place).await
+}
+
+async fn retry(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    place: Query<Where>,
+) -> ApiResult {
+    disconnect(&engine, &id).await;
+    connect_briefly(&engine, &id, place.root().as_deref()).await;
     list(State(engine), place).await
 }
 
@@ -1628,7 +1757,13 @@ async fn registry(Query(input): Query<Lookup>) -> ApiResult {
                     .find(|remote| remote["type"] == "streamable-http")
                     .and_then(|remote| remote["url"].as_str())
                     .filter(|url| url.starts_with("https://") && !url.contains('{'));
-                Some(json!({"name":name,"title":server["title"].as_str().unwrap_or(name),"description":server["description"].as_str().unwrap_or(""),"url":url}))
+                let title: String = server["title"]
+                    .as_str()
+                    .unwrap_or(name)
+                    .chars()
+                    .take(40)
+                    .collect();
+                Some(json!({"name":name,"title":title,"description":server["description"].as_str().unwrap_or(""),"url":url}))
             })
             .collect())
     }
