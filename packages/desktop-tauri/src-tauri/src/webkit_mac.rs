@@ -5,7 +5,8 @@ use std::{cell::Cell, ffi::c_void};
 
 use block2::RcBlock;
 use objc2::{MainThreadMarker, runtime::AnyObject};
-use objc2_foundation::{NSError, NSString};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+use objc2_foundation::{NSDataBase64EncodingOptions, NSDictionary, NSError, NSString};
 use objc2_web_kit::{WKContentWorld, WKWebView};
 
 /// Calls `body` as the body of an async function in the page and passes its string result, or the
@@ -64,4 +65,57 @@ pub fn call(
             Some(&handler),
         );
     }
+}
+
+/// Whether the page is still on its way. Must run on the main thread.
+pub fn loading(webview: *mut c_void) -> bool {
+    // SAFETY: Tauri's `PlatformWebview::inner` is the pane's live WKWebView, borrowed for this call.
+    unsafe { webview.cast::<WKWebView>().as_ref() }
+        .is_some_and(|webview| unsafe { webview.isLoading() })
+}
+
+/// Takes a picture of the page as it shows and passes `{"data": <base64>}` to `finish`, as the
+/// DevTools Protocol's `Page.captureScreenshot` answers. Must run on the main thread.
+pub fn snapshot(
+    webview: *mut c_void,
+    jpeg: bool,
+    finish: Box<dyn FnOnce(Result<String, String>) + Send>,
+) {
+    // SAFETY: Tauri's `PlatformWebview::inner` is the pane's live WKWebView, borrowed for this call.
+    let Some(webview) = (unsafe { webview.cast::<WKWebView>().as_ref() }) else {
+        finish(Err("the browser pane isn't open".into()));
+        return;
+    };
+    let finish = Cell::new(Some(finish));
+    let handler = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+        let Some(finish) = finish.take() else {
+            return;
+        };
+        // SAFETY: WebKit passes a live image or null, and a live error or null.
+        let (image, error) = unsafe { (image.as_ref(), error.as_ref()) };
+        let kind = if jpeg {
+            NSBitmapImageFileType::JPEG
+        } else {
+            NSBitmapImageFileType::PNG
+        };
+        let data = image
+            .and_then(|image| image.TIFFRepresentation())
+            .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+            // SAFETY: an empty dictionary holds no value of a wrong type.
+            .and_then(|bitmap| unsafe {
+                bitmap.representationUsingType_properties(kind, &NSDictionary::new())
+            })
+            .map(|data| {
+                data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions(0))
+                    .to_string()
+            });
+        finish(match data {
+            Some(data) => Ok(format!(r#"{{"data":"{data}"}}"#)),
+            None => Err(error.map_or("the page has no picture yet".into(), |error| {
+                error.localizedDescription().to_string()
+            })),
+        });
+    });
+    // SAFETY: a main-thread WebKit call on a live web view, which copies the block.
+    unsafe { webview.takeSnapshotWithConfiguration_completionHandler(None, &handler) };
 }

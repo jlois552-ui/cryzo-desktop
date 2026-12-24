@@ -108,6 +108,10 @@ export type BrowserPane = {
   onTitle(callback: (tab: string, title: string) => void): () => void
   /** A page asked for a new window, such as a target=_blank link; the app opens it as a tab. */
   onNewTab(callback: (url: string) => void): () => void
+  /** The page at `url` never came. Only a Mac says so; the others draw their own error page. */
+  onFailed(callback: (tab: string, url: string) => void): () => void
+  /** A file the page offered was saved to Downloads, or failed to. Windows shows its own notice instead. */
+  onDownloaded(callback: (saved: boolean) => void): () => void
   /** Raw notes from the page's picker, as text; validate before use. */
   onNotes(callback: (notes: readonly unknown[]) => void): () => void
   /** The raw element the user chose to edit, validate before use. */

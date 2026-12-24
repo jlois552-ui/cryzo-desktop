@@ -9,7 +9,7 @@ import { useDialog, useI18n } from "@opencode/ui/context"
 import { DialogUsageExceeded } from "@/providers/connect/usage-exceeded"
 import { GoUpsellHero } from "@/providers/connect/go-upsell-hero"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
-import { useSettingsDialog } from "@/settings/command"
+import { DialogPlans, type PlansReason } from "@/billing/plans-dialog"
 
 const GO_UPSELL_FREE_TIER_LAST_SEEN_AT = "go_upsell_last_seen_at"
 
@@ -61,16 +61,13 @@ export function isChatGPTUsageLimit(error: SessionStepFailed["data"]["error"]) {
 
 /**
  * Cryzo's own limits, as the engine words them: this month's or today's free messages are used up,
- * the account is out of credits, or a plan model was picked without a plan. Each one is solved on
- * the Plan & billing page.
+ * the account is out of credits, or a plan model was picked without a plan. A plan solves each one.
  */
-export function isCryzoBillingLimit(error: SessionStepFailed["data"]["error"]) {
+export function cryzoLimit(error: SessionStepFailed["data"]["error"]): PlansReason | undefined {
   const message = error.message ?? ""
-  return (
-    message.includes("Cryzo Free messages") ||
-    message.startsWith("You're out of Cryzo credits") ||
-    message.startsWith("Claude, GPT, Gemini and Kimi come with any Cryzo plan")
-  )
+  if (message.includes("Cryzo Free messages")) return "free"
+  if (message.startsWith("You're out of Cryzo credits")) return "credits"
+  if (message.startsWith("Claude, GPT, Gemini and Kimi come with any Cryzo plan")) return "model"
 }
 
 export const GoUpsellState = Persistence.struct({
@@ -103,7 +100,6 @@ export function useUsageExceededDialogs(input?: {
   const local = useLocal()
   const { params } = useSessionLayout()
   const { t, tDynamic, locale } = useI18n()
-  const openBilling = useSettingsDialog("billing")
 
   const [goUpsellState, setGoUpsellState, goUpsellInit, goUpsellReady] = persisted(
     Persist.global("go-upsell"),
@@ -173,9 +169,11 @@ export function useUsageExceededDialogs(input?: {
       if (evt.data.sessionID !== params.id || dialog.active) return
       const error = evt.data.error
 
-      // Like ChatGPT's limit message leading to its plans, Cryzo's limits open Plan & billing.
-      if (isCryzoBillingLimit(error)) {
-        openBilling()
+      // Like Lovable's, a message refused for want of credits opens the plans over the chat.
+      const reason = cryzoLimit(error)
+
+      if (reason) {
+        void dialog.show(() => <DialogPlans reason={reason} />)
         return
       }
 

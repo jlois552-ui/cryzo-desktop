@@ -66,6 +66,10 @@ pub type Reply = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value
 pub trait PaneHost: Send + Sync {
     /// Shows `url` in the pane, when the conversation `session` is the one in view.
     fn open(&self, session: &str, url: &str);
+    /// Why the page in view never came, where the browser draws no error page of its own (a Mac).
+    fn failed(&self) -> Option<String> {
+        None
+    }
     /// A DevTools Protocol call on the pane's own page, never on Cryzo's interface.
     fn cdp(&self, method: &str, params: Value) -> Reply;
 }
@@ -230,7 +234,11 @@ pub fn preview_site(engine: &Engine, root: &Path) -> Option<String> {
 
 /// The address of the page the pane shows.
 pub async fn page_url(engine: &Engine) -> Result<String> {
-    let href = evaluate(&*pane(engine)?, "location.href").await?;
+    let pane = pane(engine)?;
+    if let Some(why) = pane.failed() {
+        bail!("the page in the browser pane didn't load: {why}");
+    }
+    let href = evaluate(&*pane, "location.href").await?;
     let href = href.as_str().unwrap_or_default();
     ensure!(
         href.starts_with("http"),
@@ -265,15 +273,30 @@ pub fn site(url: &str) -> Result<String> {
 /// to 20 seconds; a slow page is read as far as it got).
 pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> {
     let pane = pane(engine)?;
-    let before = evaluate(&*pane, "location.href").await.ok();
+    // The document on screen now is marked, so the one that takes its place is known even at the
+    // same address. Without that, a page that never opened passed for the one asked for.
+    let _ = evaluate(&*pane, "(window.__cryzoLeft = true, location.href)").await;
     pane.open(session, url);
+    // A jump within the page (#prices) keeps its document.
+    let jump = url::Url::parse(url)
+        .ok()
+        .filter(|url| url.fragment().is_some());
     let started = tokio::time::Instant::now();
+    let mut stayed = None;
     while started.elapsed() < Duration::from_secs(20) {
         tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Some(why) = pane.failed() {
+            bail!("couldn't open {url}: {why}");
+        }
         // The pane may not exist yet, or still be on the page it showed before. WebKit (macOS,
         // Linux) can also fail a read while a page is still loading, such as a dev server's first
         // compile.
-        let Ok(state) = evaluate(&*pane, "[location.href, document.readyState]").await else {
+        let Ok(state) = evaluate(
+            &*pane,
+            "[location.href, document.readyState, !!window.__cryzoLeft]",
+        )
+        .await
+        else {
             continue;
         };
         let href = state[0].as_str().unwrap_or_default();
@@ -281,13 +304,16 @@ pub async fn page_open(engine: &Engine, session: &str, url: &str) -> Result<()> 
         if href.starts_with("chrome-error:") {
             return Err(load_error(&*pane, url).await);
         }
-        let moved = before.as_ref().and_then(Value::as_str) != Some(href);
-        if state[1] == "complete"
-            && href.starts_with("http")
-            && (moved || started.elapsed() > Duration::from_secs(3))
-        {
+        let jumped = jump.as_ref().is_some_and(|url| url.as_str() == href);
+        stayed = (state[2] == true && !jumped).then(|| href.to_owned());
+        if stayed.is_none() && state[1] == "complete" && href.starts_with("http") {
             return Ok(());
         }
+    }
+    if let Some(shown) = stayed {
+        bail!(
+            "{url} didn't open within 20 seconds: the browser pane still shows {shown}. The site may be down or slow, the address may be wrong, or this conversation may not be the one open in Cryzo. Don't say it opened"
+        );
     }
     // Only a missing pane means the conversation isn't in view. Any other failure is reported as
     // it is: the page may be on screen, and telling the agent the pane is gone made it give up on
@@ -426,7 +452,7 @@ fn child_frames(tree: &Value) -> Vec<(String, String)> {
 }
 
 /// Acts on element `element` (an ID from page_read) with real input events, as a user would:
-/// click it, type text into it, choose an option of a select, press a key on it, or scroll to it.
+/// click it, rest the mouse on it, type text into it, choose an option of a select, press a key on it, or scroll to it.
 pub async fn page_act(
     engine: &Engine,
     element: &str,
@@ -458,16 +484,41 @@ pub async fn page_act(
     let acted = async {
         match action {
             "click" => click(&*pane, &node).await?,
+            "hover" => {
+                let (x, y) = center(&*pane, &node)
+                    .await
+                    .with_context(|| format!("{element} has no place on the page"))?;
+                pane.cdp(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":"mouseMoved","x":x,"y":y}),
+                )
+                .await?;
+            }
             "type" => {
                 let text = text.context("type needs text")?;
                 // Clear the field so the text replaces it, then insert it the way typing would, so
-                // page frameworks see normal input events.
-                call(
-                "function(){ this.focus(); if ('value' in this) { this.value = ''; this.dispatchEvent(new Event('input', {bubbles: true})) } else if (this.isContentEditable) { this.textContent = '' } }",
-                json!([]),
-            )
-            .await?;
-                pane.cdp("DOM.focus", node).await?;
+                // page frameworks see normal input events. A label stands for its field, and a
+                // wrapper that hands its focus on (code editors) for the one that got it.
+                let field = call(
+                    "function(){
+                        const takes = (e) => !!e && (e.isContentEditable || e.tagName === 'TEXTAREA' || /^(textbox|searchbox|combobox)$/.test(e.getAttribute?.('role')) || (e.tagName === 'INPUT' && !/^(button|submit|reset|image|checkbox|radio|file|range|color)$/.test(e.type)));
+                        const named = this.control || (this.nodeType === 3 && this.parentElement?.control) || this;
+                        const before = document.activeElement;
+                        named.focus?.();
+                        const after = document.activeElement;
+                        const field = takes(named) ? named : after !== before || named.contains?.(after) ? after : null;
+                        if (!takes(field)) return false;
+                        if ('value' in field) { field.value = ''; field.dispatchEvent(new Event('input', {bubbles: true})) }
+                        else if (field.isContentEditable) field.textContent = '';
+                        field.focus();
+                        return true }",
+                    json!([]),
+                )
+                .await?;
+                ensure!(
+                    field["result"]["value"] == json!(true),
+                    "{element} doesn't take text, so nothing was typed; pick its text box from page_read"
+                );
                 pane.cdp("Input.insertText", json!({"text":text})).await?;
             }
             "select" => {
@@ -512,7 +563,7 @@ pub async fn page_act(
                 }
             }
             "scroll_into_view" => {}
-            _ => bail!("action must be click, type, select, press or scroll_into_view"),
+            _ => bail!("action must be click, hover, type, select, press or scroll_into_view"),
         }
         anyhow::Ok(())
     };
@@ -888,5 +939,74 @@ mod tests {
         assert!(answers(&format!("http://localhost:{port}")).await);
         drop(listener);
         assert!(!answers(&format!("http://localhost:{port}")).await);
+    }
+
+    /// A pane on a page, which does with the next address what the test says.
+    struct Pane {
+        /// The page's address, whether it was marked, and whether it has loaded.
+        page: Mutex<(String, bool, bool)>,
+        opens: fn(&mut (String, bool, bool), &str),
+    }
+
+    impl PaneHost for Pane {
+        fn open(&self, _session: &str, url: &str) {
+            (self.opens)(&mut self.page.lock().unwrap(), url);
+        }
+
+        fn cdp(&self, _method: &str, params: Value) -> Reply {
+            let mut page = self.page.lock().unwrap();
+            let expression = params["expression"].as_str().unwrap_or_default();
+            if expression.contains("= true") {
+                page.1 = true;
+            }
+            let state = if page.2 { "complete" } else { "loading" };
+            let value = if expression.starts_with('[') {
+                json!([page.0, state, page.1])
+            } else {
+                json!(page.0)
+            };
+            Box::pin(async move { Ok(json!({"result":{"value":value}})) })
+        }
+    }
+
+    async fn opened(opens: fn(&mut (String, bool, bool), &str), url: &str) -> Result<(), String> {
+        let folder = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&folder.path().join("cryzo.sqlite")).unwrap();
+        engine.install_pane(Arc::new(Pane {
+            page: Mutex::new(("http://localhost:3000/".into(), false, true)),
+            opens,
+        }));
+        page_open(&engine, "ses_1", url)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_that_never_opens_is_not_reported_as_open() {
+        // The pane stays on the app: what the agent was told on the Mac was "completed".
+        let told = opened(|_, _| {}, "https://developers.usps.com/").await;
+        let told = told.unwrap_err();
+        assert!(told.contains("didn't open"), "{told}");
+        assert!(
+            told.contains("still shows http://localhost:3000/"),
+            "{told}"
+        );
+        // Nor is the app's own page, when it wasn't loaded again.
+        assert!(opened(|_, _| {}, "http://localhost:3000").await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_is_open_once_a_new_document_has_loaded() {
+        let fresh: fn(&mut (String, bool, bool), &str) =
+            |page, url| *page = (url.to_owned(), false, true);
+        assert_eq!(opened(fresh, "https://www.usps.com/").await, Ok(()));
+        // The same address loaded again, a redirect, and a jump within the page.
+        assert_eq!(opened(fresh, "http://localhost:3000/").await, Ok(()));
+        let redirected = |page: &mut (String, bool, bool), _: &str| {
+            *page = ("https://sign-in.example/".into(), false, true)
+        };
+        assert_eq!(opened(redirected, "https://shop.example/").await, Ok(()));
+        let jump = |page: &mut (String, bool, bool), url: &str| page.0 = url.to_owned();
+        assert_eq!(opened(jump, "http://localhost:3000/#prices").await, Ok(()));
     }
 }

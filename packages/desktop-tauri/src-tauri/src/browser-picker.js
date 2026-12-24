@@ -10,8 +10,15 @@
   if (window.top !== window || window.__cryzoPicker) return
   // Errors the page reports since it loaded, for the agent's page_errors (read through DevTools).
   const errors = (window.__cryzoErrors = [])
-  const record = (text) => {
-    if (errors.length < 50) errors.push(String(text).slice(0, 1000))
+  // The same error again is counted, not listed again: a page that fails on every frame hid the rest.
+  const seen = new Map()
+  const record = (value) => {
+    const text = String(value).slice(0, 1000)
+    const before = seen.get(text)
+    if (before) return void (errors[before.at] = `${text} (${++before.times} times)`)
+    if (errors.length >= 50) return
+    seen.set(text, { at: errors.length, times: 1 })
+    errors.push(text)
   }
   const errorText = (value) => {
     if (value instanceof Error) return value.stack || value.message
@@ -22,7 +29,11 @@
       return String(value)
     }
   }
-  addEventListener("error", (event) => record(event.message + (event.filename ? ` (${event.filename}:${event.lineno})` : "")))
+  addEventListener("error", (event) => {
+    // A browser keeps the details of a script from another address to itself.
+    if (event.message === "Script error." && !event.error) return record("An error in a script from another address, whose details the browser hides")
+    record(event.message + (event.filename ? ` (${event.filename}:${event.lineno})` : ""))
+  })
   addEventListener("unhandledrejection", (event) => record("Unhandled rejection: " + errorText(event.reason)))
   const consoleError = console.error
   console.error = (...args) => {

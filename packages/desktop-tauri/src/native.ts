@@ -174,6 +174,8 @@ function createBrowserPane() {
   const loaded = new Set<(tab: string, url: string) => void>()
   const titles = new Set<(tab: string, title: string) => void>()
   const newTabs = new Set<(url: string) => void>()
+  const failures = new Set<(tab: string, url: string) => void>()
+  const downloads = new Set<(saved: boolean) => void>()
   const notes = new Set<(notes: readonly unknown[]) => void>()
   const selections = new Set<(selection: unknown) => void>()
   const previews = new Set<(preview: { session: string; url: string }) => void>()
@@ -205,6 +207,8 @@ function createBrowserPane() {
     onLoaded: listen(loaded),
     onTitle: listen(titles),
     onNewTab: listen(newTabs),
+    onDownloaded: listen(downloads),
+    onFailed: listen(failures),
     onNotes: listen(notes),
     onSelection: listen(selections),
     onPreview: listen(previews),
@@ -213,6 +217,11 @@ function createBrowserPane() {
     api,
     event(payload: DesktopEvent) {
       const tab = typeof payload.tab === "string" ? payload.tab : ""
+      if (payload._tag === "BrowserFailed" && typeof payload.url === "string") {
+        const url = payload.url
+        failures.forEach((fn) => fn(tab, url))
+      }
+      if (payload._tag === "BrowserDownloaded") downloads.forEach((fn) => fn(payload.saved === true))
       if (payload._tag === "BrowserLoading") loading.forEach((fn) => fn(tab))
       if (payload._tag === "BrowserLoaded" && typeof payload.url === "string") {
         const url = payload.url

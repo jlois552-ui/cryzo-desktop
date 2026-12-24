@@ -8,6 +8,7 @@ import type {
 } from "@opencode/client/promise"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { track } from "@/runtime/analytics"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
 import { useData } from "@/runtime/server/current"
@@ -223,6 +224,12 @@ export function createProviderConnectionController(options: {
         draft.error = action.error
       }),
     )
+    if (action.type === "auth.error") {
+      track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "provider_connect_failed", {
+        provider: options.provider(),
+        method: currentMethod()?.type ?? "unknown",
+      })
+    }
   }
 
   const cancelAttempt = () => {
@@ -421,6 +428,10 @@ export function createProviderConnectionController(options: {
     }
 
     dispatch({ type: "auth.pending" })
+    track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "provider_connect_started", {
+      provider: options.provider(),
+      method: selected.type,
+    })
 
     if (selected.type === "command") {
       const started = await serverSDK.api.integration.command
@@ -552,12 +563,24 @@ export function createProviderConnectionController(options: {
   }
 
   const connectKey = async (key: string) => {
-    await serverSDK.api.integration.connect.key({
-      integrationID: options.provider(),
-      location: location(),
-      key,
-      answer: store.formAnswer,
+    track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "provider_connect_started", {
+      provider: options.provider(),
+      method: "key",
     })
+    try {
+      await serverSDK.api.integration.connect.key({
+        integrationID: options.provider(),
+        location: location(),
+        key,
+        answer: store.formAnswer,
+      })
+    } catch (error) {
+      track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "provider_connect_failed", {
+        provider: options.provider(),
+        method: "key",
+      })
+      throw error
+    }
     await finish()
   }
 
@@ -576,8 +599,13 @@ export function createProviderConnectionController(options: {
       .then(() => ({ ok: true as const }))
       .catch((error) => ({ ok: false as const, error }))
 
-    if (!result.ok)
+    if (!result.ok) {
+      track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "provider_connect_failed", {
+        provider: options.provider(),
+        method: "oauth",
+      })
       return formatServerError(result.error, language.t, language.t("provider.connect.oauth.code.invalid"))
+    }
     await finish()
 
     return undefined

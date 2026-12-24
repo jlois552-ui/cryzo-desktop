@@ -103,6 +103,15 @@ export const DialogConnectProvider: Component<{
 
   const language = useLanguage()
   const dialog = useDialog()
+  const platform = usePlatform()
+  const sdk = useServerSDK()
+
+  onMount(() => {
+    track({ url: sdk.url, password: sdk.http.password }, platform, "provider_dialog_opened", {
+      provider: controller.selected() ?? "picker",
+      standalone: Boolean(props.standalone),
+    })
+  })
 
   const [welcome, setWelcome, , welcomeReady] = persisted(
     Persist.global("chatgpt-plan-welcome.v1"),
@@ -516,6 +525,7 @@ function ProviderConnection(props: {
       props.onConnected?.(method?.type === "oauth" ? method.id : undefined)
       track({ url: sdk.url, password: sdk.http.password }, platform, "provider_connected", {
         provider: props.provider,
+        method: method?.type ?? "key",
       })
       // The picker only lists the newest model per family by default, which hides most of
       // what a new connection just unlocked. Show everything the connected integration offers.

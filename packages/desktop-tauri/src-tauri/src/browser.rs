@@ -15,10 +15,17 @@ pub struct PreviewPane(pub tauri::AppHandle);
 
 impl cryzo_engine::preview::PaneHost for PreviewPane {
     fn open(&self, session: &str, url: &str) {
+        #[cfg(target_os = "macos")]
+        loads::forget();
         let _ = self.0.emit(
             "cryzo:desktop",
             json!({"_tag":"BrowserOpen","session":session,"url":url}),
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn failed(&self) -> Option<String> {
+        loads::failed()
     }
 
     /// Runs on the pane's own WebView2 through `CallDevToolsProtocolMethod`, so it reaches only
@@ -86,11 +93,25 @@ fn devtools(
     sender: tokio::sync::oneshot::Sender<Result<Value, String>>,
 ) -> Result<(), String> {
     const SCRIPT: &str = include_str!("webkit-cdp.js");
+    let call: Value = serde_json::from_str(&params).map_err(|error| error.to_string())?;
+    let run = match method.as_str() {
+        "Runtime.evaluate" => format!(
+            "async () => ({}\n)",
+            call["expression"].as_str().unwrap_or("null")
+        ),
+        "Runtime.callFunctionOn" => format!(
+            "({}\n)",
+            call["functionDeclaration"].as_str().unwrap_or("() => null")
+        ),
+        _ => "null".into(),
+    };
     let body = format!(
         "{SCRIPT}
-return JSON.stringify(await cryzoCdp({}, {params}))",
+return JSON.stringify(await cryzoCdp({}, {params}, {run}))",
         serde_json::to_string(&method).map_err(|error| error.to_string())?
     );
+    #[cfg(target_os = "macos")]
+    let jpeg = params.contains("jpeg");
     let finish = Box::new(move |result: Result<String, String>| {
         let _ = sender.send(
             result.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())),
@@ -98,6 +119,11 @@ return JSON.stringify(await cryzoCdp({}, {params}))",
     });
     webview
         .with_webview(move |platform| {
+            // The page can't draw itself, so WebKit takes its picture.
+            #[cfg(target_os = "macos")]
+            if method == "Page.captureScreenshot" {
+                return crate::webkit_mac::snapshot(platform.inner(), jpeg, finish);
+            }
             #[cfg(target_os = "macos")]
             crate::webkit_mac::call(platform.inner(), &body, finish);
             #[cfg(target_os = "linux")]
@@ -169,7 +195,29 @@ impl Tabs {
     }
 }
 
-fn pane() -> Option<tauri::Webview> {
+#[cfg(feature = "qa")]
+pub(crate) async fn answer(
+    webview: &tauri::Webview,
+    method: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    let (sender, answer) = tokio::sync::oneshot::channel();
+    devtools(webview, method.into(), params.to_string(), sender)?;
+    tokio::time::timeout(std::time::Duration::from_secs(8), answer)
+        .await
+        .map_err(|_| "no answer within 8 seconds")?
+        .map_err(|_| "the page closed")?
+}
+
+#[cfg(feature = "qa")]
+pub(crate) fn tabs() -> Value {
+    let Ok(tabs) = PANE.try_lock() else {
+        return json!({"locked": true});
+    };
+    json!({"active": tabs.active, "tabs": tabs.list.iter().map(|(id, _)| id).collect::<Vec<_>>()})
+}
+
+pub(crate) fn pane() -> Option<tauri::Webview> {
     let tabs = PANE.lock().ok()?;
     tabs.get(tabs.active.as_deref()?)
 }
@@ -186,7 +234,7 @@ pub async fn browser_pane(
         "BrowserHide" => hide(&app, payload["returnFocus"] == true),
         // A still of the page, drawn by the renderer while a menu overlaps the native page.
         "BrowserStill" => Ok(json!({ "screenshot": screenshot().await })),
-        _ => call(&tag, &payload),
+        _ => call(&app, &tag, &payload),
     };
     result.inspect_err(|error| eprintln!("browser pane: {tag} failed: {error}"))
 }
@@ -217,17 +265,17 @@ fn show(app: &tauri::AppHandle, payload: &Value) -> Result<Value, String> {
             webview.set_position(position).map_err(|e| e.to_string())?;
             webview.set_size(size).map_err(|e| e.to_string())?;
             if let Some(url) = url {
-                webview.navigate(url).map_err(|e| e.to_string())?;
+                navigate(app, &webview, url)?;
             }
             webview
         }
-        None => create(
-            app,
-            &id,
-            url.unwrap_or(page("about:blank")?),
-            position,
-            size,
-        )?,
+        None => {
+            let url = url.unwrap_or(page("about:blank")?);
+            let webview = create(app, &id, url.clone(), position, size)?;
+            #[cfg(target_os = "macos")]
+            loads::watch(app, &webview, &url);
+            webview
+        }
     };
     let others = PANE
         .lock()
@@ -238,6 +286,20 @@ fn show(app: &tauri::AppHandle, payload: &Value) -> Result<Value, String> {
     }
     webview.show().map_err(|e| e.to_string())?;
     Ok(Value::Null)
+}
+
+/// Goes to `url`. On a Mac a page that doesn't load is noticed here, for WebKit neither says so nor
+/// draws an error page: the tab just stayed blank.
+fn navigate(
+    app: &tauri::AppHandle,
+    webview: &tauri::Webview,
+    url: tauri::Url,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    loads::watch(app, webview, &url);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    webview.navigate(url).map_err(|e| e.to_string())
 }
 
 fn create(
@@ -252,6 +314,8 @@ fn create(
     let loads = app.clone();
     let titles = app.clone();
     let popups = app.clone();
+    #[cfg(not(windows))]
+    let downloads = app.clone();
     let builder = WebviewBuilder::new(format!("{LABEL}-{id}"), WebviewUrl::External(url))
         .initialization_script(PICKER)
         .on_navigation(move |url| {
@@ -278,6 +342,8 @@ fn create(
             if load.url().host_str() == Some(SENTINEL) {
                 return;
             }
+            #[cfg(target_os = "macos")]
+            loads::arrived(&tab_of(&webview), load.url());
             let tag = match load.event() {
                 tauri::webview::PageLoadEvent::Started => "BrowserLoading",
                 tauri::webview::PageLoadEvent::Finished => "BrowserLoaded",
@@ -303,9 +369,116 @@ fn create(
             }
             tauri::webview::NewWindowResponse::Deny
         });
+    // WebView2 saves files and shows it by itself; WebKit drops them unless someone takes them. They
+    // go to Downloads under a name that isn't taken, which is where `destination` already points.
+    #[cfg(not(windows))]
+    let builder = builder.on_download(move |webview, event| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, tauri::webview::DownloadEvent::Requested { .. }) {
+            loads::saved(&tab_of(&webview));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = webview;
+        if let tauri::webview::DownloadEvent::Finished { success, .. } = event {
+            let _ = downloads.emit(
+                "cryzo:desktop",
+                json!({"_tag":"BrowserDownloaded","saved":success}),
+            );
+        }
+        true
+    });
     window
         .add_child(builder, position, size)
         .map_err(|e| e.to_string())
+}
+
+/// Which pages are on their way and which never came, on a Mac.
+#[cfg(target_os = "macos")]
+mod loads {
+    use super::*;
+    use std::{collections::BTreeMap, sync::Mutex, time::Duration};
+
+    #[derive(Default)]
+    struct Load {
+        /// Counts the tab's addresses, so a check for an earlier one stops.
+        turn: u64,
+        arrived: bool,
+        failed: bool,
+    }
+
+    static LOADS: Mutex<BTreeMap<String, Load>> = Mutex::new(BTreeMap::new());
+
+    fn with<T>(tab: &str, change: impl FnOnce(&mut Load) -> T) -> Option<T> {
+        let mut loads = LOADS.lock().ok()?;
+        Some(change(loads.entry(tab.to_owned()).or_default()))
+    }
+
+    fn active() -> Option<String> {
+        PANE.lock().ok()?.active.clone()
+    }
+
+    /// Why the page in view isn't there, for the agent.
+    pub fn failed() -> Option<String> {
+        with(&active()?, |load| load.failed)?
+            .then(|| "the site didn't answer, or the address is wrong".into())
+    }
+
+    pub fn forget() {
+        if let Some(tab) = active() {
+            with(&tab, |load| load.failed = false);
+        }
+    }
+
+    /// The page's first bytes are in. A new page starts at about:blank, which isn't the one asked for.
+    pub fn arrived(tab: &str, url: &tauri::Url) {
+        if url.scheme() != "about" {
+            with(tab, |load| {
+                load.arrived = true;
+                load.failed = false;
+            });
+        }
+    }
+
+    /// The address turned out to be a file, which went to Downloads: no page comes, and that's fine.
+    pub fn saved(tab: &str) {
+        with(tab, |load| load.arrived = true);
+    }
+
+    /// Reports `url` as failed once WebKit has stopped loading without any page having come.
+    pub fn watch(app: &tauri::AppHandle, webview: &tauri::Webview, url: &tauri::Url) {
+        let tab = tab_of(webview);
+        let Some(turn) = with(&tab, |load| {
+            load.turn += 1;
+            load.arrived = url.scheme() == "about";
+            load.failed = false;
+            load.turn
+        }) else {
+            return;
+        };
+        let (app, webview, url) = (app.clone(), webview.clone(), url.to_string());
+        tauri::async_runtime::spawn(async move {
+            let mut idle = 0;
+            while idle < 3 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if with(&tab, |load| load.arrived || load.turn != turn).unwrap_or(true) {
+                    return;
+                }
+                let (sender, loading) = tokio::sync::oneshot::channel();
+                let asked = webview.with_webview(move |platform| {
+                    let _ = sender.send(crate::webkit_mac::loading(platform.inner()));
+                });
+                let (Ok(()), Ok(loading)) = (asked, loading.await) else {
+                    return;
+                };
+                idle = if loading { 0 } else { idle + 1 };
+            }
+            with(&tab, |load| load.failed = true);
+            let _ = app.emit(
+                "cryzo:desktop",
+                json!({"_tag":"BrowserFailed","tab":tab,"url":url}),
+            );
+        });
+    }
 }
 
 fn tab_of(webview: &tauri::Webview) -> String {
@@ -332,7 +505,7 @@ fn tab_id(payload: &Value) -> Result<String, String> {
         .ok_or_else(|| "invalid tab".into())
 }
 
-fn call(tag: &str, payload: &Value) -> Result<Value, String> {
+fn call(app: &tauri::AppHandle, tag: &str, payload: &Value) -> Result<Value, String> {
     if tag == "BrowserTabClose" {
         let closed = PANE
             .lock()
@@ -359,9 +532,11 @@ fn call(tag: &str, payload: &Value) -> Result<Value, String> {
             webview.set_position(position).map_err(|e| e.to_string())?;
             webview.set_size(size).map_err(|e| e.to_string())?;
         }
-        "BrowserNavigate" => webview
-            .navigate(page(payload["url"].as_str().ok_or("missing url")?)?)
-            .map_err(|e| e.to_string())?,
+        "BrowserNavigate" => navigate(
+            app,
+            &webview,
+            page(payload["url"].as_str().ok_or("missing url")?)?,
+        )?,
         "BrowserBack" => webview.eval("history.back()").map_err(|e| e.to_string())?,
         "BrowserForward" => webview
             .eval("history.forward()")

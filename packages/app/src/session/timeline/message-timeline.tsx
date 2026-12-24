@@ -33,6 +33,7 @@ import {
   SessionLocation,
   SessionTitleHeader,
 } from "../session-identity-header"
+import { UpgradeButton } from "@/billing/entry-points"
 import { SessionHeaderSpacer } from "@/session/header/session-header"
 import { SessionHeaderGap } from "@/session/header/drag-area"
 import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
@@ -556,6 +557,7 @@ function MessageTimelineView(
                           },
                         }}
                       />
+                      <UpgradeButton />
                       <SessionHeaderSpacer visible={props.reserveReviewToggle} />
                     </>
                   )}

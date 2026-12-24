@@ -24,7 +24,7 @@ use uiautomation::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
+        Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM},
         Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -39,10 +39,11 @@ use windows::{
             },
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                BM_CLICK, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW,
-                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, MSG, PostMessageW, SMTO_ABORTIFHUNG, SW_SHOWNORMAL,
-                SendMessageTimeoutW, SetForegroundWindow, WM_HOTKEY, WM_SETTEXT,
+                BM_CLICK, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetForegroundWindow,
+                GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+                IsIconic, IsWindow, IsWindowVisible, MSG, PostMessageW, SMTO_ABORTIFHUNG,
+                SW_SHOWNORMAL, SendMessageTimeoutW, SetForegroundWindow, WM_HOTKEY, WM_SETTEXT,
+                WindowFromPoint,
             },
         },
     },
@@ -378,7 +379,12 @@ impl Desktop {
                         )
                     })
                     .unwrap_or_default();
-                format!("click at {x},{y}{under}")
+                let doing = if text("button") == "hover" {
+                    "hover"
+                } else {
+                    "click"
+                };
+                format!("{doing} at {x},{y}{under}")
             }
             _ => command.to_string(),
         }
@@ -644,6 +650,33 @@ impl Desktop {
             "right_click" => {
                 before_input()?;
                 element.right_click()?;
+            }
+            "hover" => {
+                before_input()?;
+                let rect = element.get_bounding_rectangle()?;
+                ensure!(
+                    rect.get_width() > 0 && rect.get_height() > 0,
+                    "{label} has no place on screen."
+                );
+                let point = Point::new(
+                    rect.get_left() + rect.get_width() / 2,
+                    rect.get_top() + rect.get_height() / 2,
+                );
+                // The pointer only reaches the window on top, so a covered one comes forward first.
+                if !on_top(window_id, &point) {
+                    ensure!(
+                        !self.settings.background,
+                        "{label} is covered by another window, and hovering can't reach it in the background."
+                    );
+                    bring_forward(&window);
+                    std::thread::sleep(Duration::from_millis(150));
+                    stopped()?;
+                    ensure!(
+                        on_top(window_id, &point),
+                        "{label} is covered by another window."
+                    );
+                }
+                rest_pointer(&point)?;
             }
             "type" => {
                 let text = value.ok_or_else(|| anyhow!("type needs a value"))?;
@@ -1015,19 +1048,29 @@ impl Desktop {
                 right: x + 10,
                 bottom: y + 10,
             };
-            overlay.point(format!("Clicking at {x}, {y}"), spot.into());
+            let hover = button == "hover";
+            let doing = if hover { "Hovering" } else { "Clicking" };
+            overlay.point(format!("{doing} at {x}, {y}"), spot.into());
             stopped()?;
-            overlay.click();
+            if !hover {
+                overlay.click();
+            }
         }
         let mouse = Mouse::default();
         match button {
+            "hover" => rest_pointer(&point)?,
             "right" => mouse.right_click(&point)?,
             "double" => mouse.double_click(&point)?,
             _ => mouse.click(&point)?,
         }
         self.audit(&element, &format!("point {x},{y}"), "click_at");
         Ok(format!(
-            "clicked {x},{y}\n{}",
+            "{} {x},{y}\n{}",
+            if button == "hover" {
+                "hovering at"
+            } else {
+                "clicked"
+            },
             self.after(unsafe { GetForegroundWindow() }.0 as isize)
         ))
     }
@@ -2083,6 +2126,25 @@ fn bring_forward(window: &UIElement) {
     // Either call alone can be refused by Windows' foreground rules; together they usually work.
     let _ = window.set_focus();
     let _ = unsafe { SetForegroundWindow(HWND(hwnd(window) as *mut _)) };
+}
+
+/// Whether `window` is the one the pointer would touch at `point`.
+fn on_top(window: isize, point: &Point) -> bool {
+    let at = POINT {
+        x: point.get_x(),
+        y: point.get_y(),
+    };
+    let under = unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) };
+    under.0 as isize == window
+}
+
+/// Rests the pointer on a point without clicking. It arrives from one pixel away, because a page
+/// sees no movement, and so no hover, when the pointer was already there.
+fn rest_pointer(point: &Point) -> Result<()> {
+    let mouse = Mouse::default();
+    mouse.move_to(&Point::new(point.get_x() - 1, point.get_y()))?;
+    mouse.move_to(point)?;
+    Ok(())
 }
 
 /// Whether the element is a classic Win32 button, check box or radio button.

@@ -14,6 +14,7 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { usePlatform } from "@/runtime/platform/platform"
+import { track } from "@/runtime/analytics"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData, useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
@@ -346,16 +347,23 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       return (alternate ? queue.alternate() : queue.delivery()) ?? "steer"
     },
     notify: {
-      missingSelection: () =>
+      missingSelection: () => {
+        track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "prompt_blocked", {
+          reason: "missing_selection",
+        })
         showToast({
           title: language.t("prompt.toast.modelAgentRequired.title"),
           description: language.t("prompt.toast.modelAgentRequired.description"),
-        }),
+        })
+      },
       unqueueable: () => showToast({ title: language.t("prompt.toast.unqueueable.title") }),
       failed: (kind, error) => {
         // Cryzo Free models are offered before sign-in. The engine rejects the prompt before
         // admission, so the draft stays in the composer while the user signs in.
         if (kind === "prompt" && Predicate.hasProperty(error, "kind") && error.kind === "cryzo_sign_in") {
+          track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "prompt_blocked", {
+            reason: "cryzo_sign_in",
+          })
           const connect = useProviderConnectController()
           connect.select("cryzo")
           void dialog.show(() =>
@@ -366,6 +374,11 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
             }),
           )
           return
+        }
+        if (kind === "prompt") {
+          track({ url: serverSDK.url, password: serverSDK.http.password }, platform, "prompt_blocked", {
+            reason: "send_failed",
+          })
         }
         showToast({
           title: language.t(sendFailedTitle[kind]),

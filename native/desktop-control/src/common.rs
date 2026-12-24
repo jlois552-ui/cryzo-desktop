@@ -24,6 +24,7 @@ pub(crate) fn pill_text(step: &str) -> String {
         "click" | "clicking" | "double_click" | "right_click" | "click_at" | "select"
         | "toggle" | "expand" | "collapse" | "add_to_selection" => "clicking",
         "scroll_down" | "scroll_up" | "scroll_into_view" | "scrolling" => "scrolling",
+        "hover" | "hovering" => "pointing",
         "key" | "pressing" => "pressing keys",
         "launch" | "launching" => "opening an app",
         "opening" | "open" => "opening a page",
@@ -237,6 +238,7 @@ pub(crate) fn verb(action: &str) -> &str {
         "click" => "Clicking",
         "double_click" => "Double-clicking",
         "right_click" => "Right-clicking",
+        "hover" => "Hovering over",
         "type" => "Typing into",
         "toggle" => "Toggling",
         "select" | "add_to_selection" => "Selecting",

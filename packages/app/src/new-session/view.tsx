@@ -1,3 +1,4 @@
+import { UpgradeButton } from "@/billing/entry-points"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { FullAccessChip } from "@/composer/full-access"
 import { PlanChip } from "@/composer/plan-chip"
@@ -73,6 +74,9 @@ export function NewSessionView(props: {
           active={props.composer.state.drag === "active"}
           input={props.composer.model.selection.current()?.capabilities.input}
         />
+        <div class="absolute end-3 top-3 z-10">
+          <UpgradeButton />
+        </div>
         <div class="absolute inset-x-0 top-[25.375%] flex justify-center px-6">
           <div class={NEW_SESSION_CONTENT_WIDTH}>
             <div data-component="new-session-wordmark" class="mx-auto flex justify-center select-none">

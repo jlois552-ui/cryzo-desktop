@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 build = "build.rs"
 
+[features]
+# The test driver (src/qa.rs). Never in a build people install.
+qa = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -41,8 +45,9 @@ windows = "0.62.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", features = ["NSString", "NSError", "NSDictionary"] }
-objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "block2", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-foundation = { version = "0.3.2", features = ["NSString", "NSError", "NSDictionary", "NSData"] }
+objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 javascriptcore-rs = "1.1.2"

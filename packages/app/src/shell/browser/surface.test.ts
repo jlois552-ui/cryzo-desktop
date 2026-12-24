@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { createBrowserSurface } from "./surface"
+
+afterEach(() => jest.useRealTimers())
 
 test("waits for an in-flight native show, hides the old pane, then shows the new pane", async () => {
   const events: string[] = []
@@ -59,4 +61,22 @@ test("accepts subsequent surface operations after a native call fails", async ()
   await panel.run(() => Promise.reject(failure))
   expect(await panel.run(() => "retry")).toBe("retry")
   expect(errors).toEqual([failure])
+})
+
+test("goes on after a native call that never answers, and reports it", async () => {
+  jest.useFakeTimers()
+  const errors: unknown[] = []
+  const surface = createBrowserSurface((error) => {
+    errors.push(error)
+  })
+  const panel = surface.claim(async () => {})
+  const stuck = panel.run(() => new Promise<string>(() => {}))
+  const next = panel.run(() => "shown")
+  // The call starts a microtask later; only then is its limit counting.
+  await Promise.resolve()
+  await Promise.resolve()
+  jest.runOnlyPendingTimers()
+  expect(await stuck).toBeUndefined()
+  expect(await next).toBe("shown")
+  expect(String(errors[0])).toContain("didn't answer")
 })

@@ -479,6 +479,13 @@ impl Backend for Linux {
         self.x()?.click(x, y, button)
     }
 
+    fn hover(&mut self, x: i32, y: i32) -> Result<()> {
+        // From one pixel away: a page sees no hover when the pointer was already there.
+        self.x()?.point(x - 1, y)?;
+        std::thread::sleep(Duration::from_millis(30));
+        self.x()?.point(x, y)
+    }
+
     fn launch(&mut self, app: &str) -> Result<()> {
         let target = app.trim();
         // URLs and files open with their default app; otherwise a desktop entry or a program.
@@ -776,6 +783,21 @@ impl X11 {
             self.fake(xproto::BUTTON_PRESS_EVENT, number)?;
             self.fake(xproto::BUTTON_RELEASE_EVENT, number)?;
         }
+        self.connection.flush()?;
+        Ok(())
+    }
+
+    /// Moves the pointer without clicking.
+    fn point(&self, x: i32, y: i32) -> Result<()> {
+        self.connection.xtest_fake_input(
+            xproto::MOTION_NOTIFY_EVENT,
+            0,
+            0,
+            self.root,
+            x as i16,
+            y as i16,
+            0,
+        )?;
         self.connection.flush()?;
         Ok(())
     }

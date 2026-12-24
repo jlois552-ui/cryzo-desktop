@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { GoUpsellState, isChatGPTUsageLimit } from "./usage-exceeded-dialogs"
+import { cryzoLimit, GoUpsellState, isChatGPTUsageLimit } from "./usage-exceeded-dialogs"
 import { Persistence } from "@/runtime/persistence/schema"
 
 const decode = Schema.decodeUnknownSync(
@@ -36,6 +36,20 @@ describe("usage exceeded preferences", () => {
       go_upsell_account_rate_limit_last_seen_at: null,
       go_upsell_account_rate_limit_dont_show: 456,
     })
+  })
+})
+
+describe("Cryzo limits", () => {
+  // The engine's wording, in native/engine/src/provider.rs.
+  test.each([
+    ["You've used this month's 25 Cryzo Free messages. They reset on the 1st (UTC).", "free"],
+    ["You've used today's 5 Cryzo Free messages. More arrive in 3 hours.", "free"],
+    ["You're out of Cryzo credits. Add more or upgrade in Plan & billing, or pick a free model to keep going.", "credits"],
+    ["Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month.", "model"],
+    ["This message has used Cryzo Free's 80 steps. Send a new message to keep going.", undefined],
+    ["Rate limit exceeded", undefined],
+  ] as const)("%s opens the plans for %s", (message, reason) => {
+    expect(cryzoLimit({ type: "provider.rate-limit", message })).toBe(reason)
   })
 })
 

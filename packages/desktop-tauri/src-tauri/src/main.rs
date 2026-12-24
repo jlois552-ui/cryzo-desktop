@@ -2,6 +2,8 @@
 
 mod browser;
 mod desktop;
+#[cfg(feature = "qa")]
+mod qa;
 #[cfg(target_os = "linux")]
 mod webkit_linux;
 #[cfg(target_os = "macos")]
@@ -360,6 +362,8 @@ fn main() {
             host.watch_account_sign_out(app.handle());
             app.manage(host);
             app.manage(engine);
+            #[cfg(feature = "qa")]
+            qa::start(app.handle());
             spawn_updater(app.handle().clone());
             Ok(())
         })

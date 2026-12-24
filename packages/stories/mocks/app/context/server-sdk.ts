@@ -55,6 +55,8 @@ export function useServerSDK() {
   return {
     scope: ServerScope.local,
     url: "http://storybook.local",
+    http: {},
+    event: { on: () => () => {} },
     api,
     client,
   }

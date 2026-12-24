@@ -66,7 +66,7 @@ pub trait Backend {
     fn info(&mut self, node: &Self::Node) -> Option<Info>;
     /// Identifies the same element across reads, so it keeps its ID.
     fn identity(&mut self, node: &Self::Node) -> Option<String>;
-    /// click, double_click, right_click, toggle, select, add_to_selection, expand, collapse,
+    /// click, double_click, right_click, hover, toggle, select, add_to_selection, expand, collapse,
     /// scroll_into_view, scroll_down, scroll_up or focus.
     fn perform(&mut self, node: &Self::Node, action: &str) -> Result<()>;
     /// Sets a field's whole text; false when the element takes no text this way.
@@ -77,6 +77,8 @@ pub trait Backend {
     fn press(&mut self, press: &Press) -> Result<()>;
     fn type_text(&mut self, text: &str) -> Result<()>;
     fn click(&mut self, x: i32, y: i32, button: &str) -> Result<()>;
+    /// Rests the pointer on a point without clicking.
+    fn hover(&mut self, x: i32, y: i32) -> Result<()>;
     /// Opens an app, file or URL the way the platform's launcher does.
     fn launch(&mut self, app: &str) -> Result<()>;
     fn screenshot(&mut self, window: &Window<Self::Node>) -> Result<Vec<u8>>;
@@ -409,7 +411,12 @@ impl<B: Backend> Desktop<B> {
                     .app_at(x, y)
                     .map(|app| format!(" on {app}"))
                     .unwrap_or_default();
-                format!("click at {x},{y}{under}")
+                let doing = if text("button") == "hover" {
+                    "hover"
+                } else {
+                    "click"
+                };
+                format!("{doing} at {x},{y}{under}")
             }
             _ => command.to_string(),
         }
@@ -619,6 +626,22 @@ impl<B: Backend> Desktop<B> {
                     self.backend.type_text(text)?;
                 }
             }
+            "hover" => {
+                // The pointer only reaches the window on top.
+                self.backend.raise(&window)?;
+                if let Some(arrives) = arrives {
+                    std::thread::sleep(arrives.saturating_duration_since(Instant::now()));
+                }
+                stopped()?;
+                let place = self
+                    .backend
+                    .bounds(&node)
+                    .ok_or_else(|| anyhow!("{label} has no place on screen."))?;
+                self.backend.hover(
+                    (place.left + place.right) / 2,
+                    (place.top + place.bottom) / 2,
+                )?;
+            }
             "click" | "double_click" | "right_click" | "toggle" | "select" | "add_to_selection"
             | "expand" | "collapse" | "scroll_into_view" | "scroll_down" | "scroll_up"
             | "focus" => self.backend.perform(&node, action)?,
@@ -758,9 +781,11 @@ impl<B: Backend> Desktop<B> {
         if let Some(entry) = self.blocked_entry(&app, &app) {
             bail!("{entry} is on the blocked apps list in desktop-control settings.");
         }
+        let hover = button == "hover";
         if let Some(overlay) = self.overlay() {
+            let doing = if hover { "Hovering" } else { "Clicking" };
             overlay.point(
-                format!("Clicking at {x}, {y}"),
+                format!("{doing} at {x}, {y}"),
                 Rect {
                     left: x - 10,
                     top: y - 10,
@@ -769,15 +794,22 @@ impl<B: Backend> Desktop<B> {
                 },
             );
             stopped()?;
-            overlay.click();
+            if !hover {
+                overlay.click();
+            }
         }
-        self.backend.click(x, y, button)?;
+        if hover {
+            self.backend.hover(x, y)?;
+        } else {
+            self.backend.click(x, y, button)?;
+        }
         self.audit(&app, &format!("point {x},{y}"), "click_at");
         let after = match self.foreground() {
             Some(window) => self.after(&window.key),
             None => String::new(),
         };
-        Ok(format!("clicked {x},{y}\n{after}"))
+        let done = if hover { "hovering at" } else { "clicked" };
+        Ok(format!("{done} {x},{y}\n{after}"))
     }
 
     pub fn wait_for(

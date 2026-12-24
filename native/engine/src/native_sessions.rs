@@ -131,6 +131,16 @@ impl Engine {
             running.remove(&session);
             return Err(error);
         }
+        crate::analytics::track(
+            self.as_ref(),
+            "prompt_submitted",
+            json!({
+                "provider": resolved.model["providerID"],
+                "model": resolved.model["id"],
+                "platform": std::env::consts::OS,
+                "signed_in": crate::remote::account().is_ok(),
+            }),
+        );
         let engine = self.clone();
         // Starting Claude Code takes seconds, so a Claude plan's chats are named beside the answer.
         if resolved.model["providerID"] == "anthropic"
@@ -1950,8 +1960,8 @@ fn tool_definitions(
         ),
         (
             "page_act",
-            "Use element ID from page_read on the pane's page like a user: click it, type text into it (replacing what is there), select an option by its text, press a key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp) on it, or scroll it into view",
-            json!({"element":{"type":"string","description":"Element ID from page_read, like e12"},"action":{"type":"string","enum":["click","type","select","press","scroll_into_view"]},"text":{"type":"string","description":"The text to type, the option to select, or the key to press"}}),
+            "Use element ID from page_read on the pane's page like a user: click it, hover over it (for tooltips, cards and menus that only open that way), type text into it (replacing what is there), select an option by its text, press a key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp) on it, or scroll it into view",
+            json!({"element":{"type":"string","description":"Element ID from page_read, like e12"},"action":{"type":"string","enum":["click","hover","type","select","press","scroll_into_view"]},"text":{"type":"string","description":"The text to type, the option to select, or the key to press"}}),
             vec!["element", "action"],
         ),
         (

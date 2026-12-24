@@ -362,6 +362,16 @@ impl Browser {
     ) -> Result<()> {
         let backend = json!({"backendNodeId":node.backend});
         match action {
+            "hover" => {
+                let _ = self.send("DOM.scrollIntoViewIfNeeded", backend);
+                let (x, y) = self
+                    .center(node.backend)
+                    .with_context(|| format!("{} has no place on the page", quote(&node.name)))?;
+                self.send(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":"mouseMoved","x":x,"y":y}),
+                )?;
+            }
             "click" | "double_click" => {
                 let _ = self.send("DOM.scrollIntoViewIfNeeded", backend.clone());
                 match self.center(node.backend) {

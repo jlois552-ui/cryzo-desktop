@@ -1,5 +1,8 @@
 #!/bin/sh
 set -e
+# In a worktree, git points GIT_DIR at the repository for hooks, so `git status` in a package lists
+# every file as untracked and turbo hangs on the output.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 # Check if bun version matches package.json
 # keep in sync with packages/script/src/index.ts semver qualifier
 bun -e '

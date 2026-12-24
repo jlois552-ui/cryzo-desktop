@@ -518,6 +518,13 @@ impl Backend for Mac {
         click(x, y, button)
     }
 
+    fn hover(&mut self, x: i32, y: i32) -> Result<()> {
+        // From one pixel away: a page sees no hover when the pointer was already there.
+        click_free_move(x - 1, y)?;
+        std::thread::sleep(Duration::from_millis(30));
+        click_free_move(x, y)
+    }
+
     fn launch(&mut self, app: &str) -> Result<()> {
         let target = app.trim();
         // A URL, a path or a bundle opens as itself; a bare name is an app.
@@ -701,7 +708,7 @@ fn scroll(x: i32, y: i32, lines: i32) -> Result<()> {
     Ok(())
 }
 
-/// Moves the pointer without clicking, so a scroll lands on the element under it.
+/// Moves the pointer without clicking, for a hover, or so a scroll lands on the element under it.
 fn click_free_move(x: i32, y: i32) -> Result<()> {
     let point = CGPoint::new(f64::from(x), f64::from(y));
     CGEvent::new_mouse_event(

@@ -29,6 +29,11 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
+    #[cfg(feature = "qa")]
+    pub fn address(&self) -> Value {
+        json!({"url": self.url, "token": self.token})
+    }
+
     pub fn watch_account_sign_out(&self, app: &tauri::AppHandle) {
         let mut events = self.engine.subscribe_events();
         let app = app.clone();

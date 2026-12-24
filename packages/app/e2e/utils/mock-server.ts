@@ -155,6 +155,8 @@ export interface MockServerConfig {
   password?: Resolvable<string>
   // Serves GET /auth/connect/:code: `code` redeems once for `token` (send it as the password); others answer 401.
   pairing?: { code: string; token: string }
+  // The signed-in Cryzo account's plan and credits; without it nobody is signed in to Cryzo.
+  cryzoBilling?: Record<string, unknown>
 }
 
 export type MockPtyInfo = {
@@ -396,6 +398,16 @@ export async function mockOpenCodeServer(page: Page, config: MockServerConfig) {
       const key = url.pathname.slice(prefix.length)
       if (key in routes) return route.fulfill({ headers: corsHeaders, json: { data: routes[key] } })
     }
+
+    // Cryzo's own engine routes, which the OpenCode API contract doesn't describe.
+    if (url.pathname === "/api/cryzo/billing")
+      return route.fulfill({
+        headers: corsHeaders,
+        json: config.cryzoBilling ? { signedIn: true, data: config.cryzoBilling } : { signedIn: false },
+      })
+
+    if (url.pathname.startsWith("/api/cryzo/"))
+      return route.fulfill({ status: 404, headers: corsHeaders, json: { message: "Not available here" } })
 
     const directory = url.searchParams.get("directory") ?? url.searchParams.get("location[directory]")
 

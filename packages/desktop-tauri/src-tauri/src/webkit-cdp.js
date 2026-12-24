@@ -5,7 +5,10 @@
 // The accessibility tree is built from the DOM with the usual ARIA rules, in the shape Chrome's
 // Accessibility.getFullAXTree returns, so the shared formatter prints the same lines everywhere.
 // Input is dispatched as DOM events: pages see ordinary clicks, input and key events.
-async function cryzoCdp(method, params) {
+//
+// `run` is the code of Runtime.evaluate and Runtime.callFunctionOn, already compiled as part of this
+// script: eval is refused by sites with strict security rules (USPS, GitHub, most banks).
+async function cryzoCdp(method, params, run) {
   const state = (window.__cryzoCdp ||= { ids: new WeakMap(), nodes: new Map(), next: 1 })
   const idOf = (node) => {
     let id = state.ids.get(node)
@@ -25,7 +28,7 @@ async function cryzoCdp(method, params) {
   switch (method) {
     case "Runtime.evaluate": {
       try {
-        const value = await (0, eval)(params.expression)
+        const value = await run()
         return { result: { type: typeof value, value: JSON.parse(JSON.stringify(value ?? null)) } }
       } catch (error) {
         return { exceptionDetails: { text: String(error), exception: { description: String(error?.stack || error) } } }
@@ -37,8 +40,7 @@ async function cryzoCdp(method, params) {
       return { object: { objectId: `n${idOf(nodeOf(params.backendNodeId))}` } }
     case "Runtime.callFunctionOn": {
       const target = nodeOf(params.objectId)
-      const fn = (0, eval)(`(${params.functionDeclaration})`)
-      const value = await fn.apply(target, (params.arguments || []).map((argument) => argument.value))
+      const value = await run.apply(target, (params.arguments || []).map((argument) => argument.value))
       return { result: { value: JSON.parse(JSON.stringify(value ?? null)) } }
     }
     case "DOM.scrollIntoViewIfNeeded":

@@ -29,13 +29,13 @@ pub fn enabled(engine: &Engine) -> bool {
     )
 }
 
-fn anonymous_id(engine: &Engine) -> String {
+fn anonymous_id_with_state(engine: &Engine) -> (String, bool) {
     if let Ok(Some(Value::String(existing))) =
         engine.store.desktop_meta_value("analytics", "anonymous_id")
         && existing.starts_with("anon_")
         && existing.len() >= 13
     {
-        return existing;
+        return (existing, false);
     }
     let id = format!("anon_{}", uuid::Uuid::new_v4().simple());
     let _ = engine.store.desktop_put_meta(
@@ -43,11 +43,33 @@ fn anonymous_id(engine: &Engine) -> String {
         "anonymous_id",
         Some(&Value::String(id.clone())),
     );
-    id
+    (id, true)
+}
+
+fn anonymous_id(engine: &Engine) -> String {
+    anonymous_id_with_state(engine).0
+}
+
+fn active_byok_count(engine: &Engine) -> usize {
+    engine
+        .store
+        .desktop_meta("credentials")
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| {
+            entry["active"] == true
+                && entry["integrationID"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id != "cryzo")
+        })
+        .count()
 }
 
 pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
     let _ = engine.desktop_version.set(version.clone());
+    let (_, first_launch) = anonymous_id_with_state(engine);
+    let signed_in = remote::account().is_ok();
+    let byok_count = active_byok_count(engine);
     let marker = directory.join("diagnostics-panic");
     if let Ok(previous) = std::fs::read_to_string(&marker) {
         let _ = std::fs::remove_file(&marker);
@@ -71,7 +93,10 @@ pub fn desktop_start(engine: &Engine, directory: &Path, version: String) {
         json!({
             "platform": std::env::consts::OS,
             "version": version,
-            "signed_in": remote::account().is_ok(),
+            "signed_in": signed_in,
+            "first_launch": first_launch,
+            "byok_count": byok_count,
+            "has_provider": signed_in || byok_count > 0,
         }),
     );
     let previous_hook = std::panic::take_hook();
@@ -124,19 +149,19 @@ fn send(engine: &Engine, events: Value) {
     if !enabled(engine) {
         return;
     }
+    let anon = anonymous_id(engine);
     if let Ok(account) = remote::account() {
         tokio::spawn(async move {
             let _ = remote::call(
                 reqwest::Method::POST,
                 "analytics/events",
                 Some(account),
-                json!({"events":events}),
+                json!({"anonymousId":anon,"events":events}),
             )
             .await;
         });
         return;
     }
-    let anon = anonymous_id(engine);
     tokio::spawn(async move {
         let _ = remote::call(
             reqwest::Method::POST,

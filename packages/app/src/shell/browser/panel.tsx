@@ -11,12 +11,14 @@ import {
   suggest,
   type Visit,
 } from "@opencode/gui-plugins/browser/history"
+import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
 import { useLanguage } from "@/runtime/i18n/language"
 import { type BrowserPane, usePlatform } from "@/runtime/platform/platform"
+import { showToast } from "@/shell/notifications/toast"
 import { BrowserInspector } from "./inspector"
 import { browserSelection, type BrowserSelection } from "./notes"
 import { createBrowserSurface } from "./surface"
@@ -27,7 +29,7 @@ const historyKey = "cryzo.browser.history"
 const inspectorWidth = 280
 const browserSurface = createBrowserSurface((error) => console.error("Browser pane operation failed", error))
 
-type Tab = { id: string; url: string; title: string; loading?: boolean }
+type Tab = { id: string; url: string; title: string; loading?: boolean; failed?: boolean }
 
 /** Whether the browser pane is open and in select mode; shared by the shell, its commands and the pane. */
 export const browserPanel = createRoot(() => {
@@ -95,6 +97,8 @@ export const browserPanel = createRoot(() => {
       }
       if (!preview || preview === previews.get(session)) return
       previews.set(session, preview)
+      // The host already asked for this page as its server came up; loading it twice would lose what was typed there.
+      if (state.request?.url === preview && Date.now() - state.request.at < 30_000) return
       show(preview)
     },
     selecting: () => state.selecting,
@@ -202,7 +206,7 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
   const active = () => state.tabs.find((tab) => tab.id === state.active)
   const onPage = (work: () => Promise<void>, id = state.active) =>
     surface.run(() => (id === state.active && shown === id ? work() : undefined))
-  const visible = () => !state.covered && !state.obscured && active()?.url !== "about:blank"
+  const visible = () => !state.covered && !state.obscured && active()?.url !== "about:blank" && !active()?.failed
   const suggestions = (): Visit[] => {
     if (!state.editing) return []
     if (!state.typed || !state.input.trim()) return state.history.slice(0, 8)
@@ -228,7 +232,7 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
         lastBounds = JSON.stringify(rect)
       }
       // A blank tab has a live page so it can navigate, but shows the app's Recents above it.
-      if (address === "about:blank" || state.covered || state.obscured) await hide()
+      if (address === "about:blank" || active()?.failed || state.covered || state.obscured) await hide()
       if (surface.current() && tab.id === state.active && browserPanel.selecting()) {
         await host.annotate(true, state.batch, labels())
       }
@@ -333,6 +337,12 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
     void onPage(() => host.navigate(url))
   }
 
+  // A page that never came has nothing to reload, so its address is asked for again.
+  const reload = () => {
+    const tab = active()
+    void onPage(() => (tab?.failed ? host.navigate(tab.url) : host.reload()))
+  }
+
   // The suggestions are drawn by the app, under the native page: while they show, a still of the page
   // takes its place.
   const startEditing = () => {
@@ -405,7 +415,19 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
     window.addEventListener("focus", onFocus)
     const offs = [
       host.onLoading((tab) => {
-        if (surface.current()) setState("tabs", (item) => item.id === tab, "loading", true)
+        if (!surface.current()) return
+        const failed = state.tabs.find((item) => item.id === tab)?.failed
+        setState("tabs", (item) => item.id === tab, { loading: true, failed: false })
+        if (failed && tab === state.active && visible()) void reveal(active()!)
+      }),
+      host.onFailed((tab, url) => {
+        if (!surface.current() || !state.tabs.some((item) => item.id === tab)) return
+        setState("tabs", (item) => item.id === tab, { url, title: "", loading: false, failed: true })
+        saveTabs()
+        if (tab !== state.active) return
+        if (document.activeElement !== address) setState("input", url)
+        closeInspector()
+        void onPage(hide, tab)
       }),
       host.onLoaded((tab, url) => {
         const before = state.tabs.find((item) => item.id === tab)?.url
@@ -441,6 +463,13 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
       }),
       host.onNewTab((url) => {
         if (surface.current()) openTab(url)
+      }),
+      host.onDownloaded((saved) => {
+        if (!surface.current()) return
+        showToast({
+          title: language.t(saved ? "browser.downloaded" : "browser.downloadFailed"),
+          variant: saved ? "success" : "error",
+        })
       }),
       host.onSelection((raw) => {
         if (!surface.current()) return
@@ -482,10 +511,22 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
     ),
   )
 
+  // With more tabs than fit, the one in view stays in the strip.
+  createEffect(
+    on(
+      () => [state.active, state.tabs.length],
+      () =>
+        requestAnimationFrame(() =>
+          tabElements.get(state.active)?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+        ),
+    ),
+  )
+
   // A later request while the pane is open opens it in a tab.
   createEffect(
     on(
-      browserPanel.request,
+      // The store merges a new request into the last one, so only its time tells them apart.
+      () => browserPanel.request()?.at,
       () => {
         const request = browserPanel.claim()
         if (request) void openRequested(request.url)
@@ -525,7 +566,7 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
           onResize={(width) => setState("width", width)}
         />
       </Show>
-      <div role="tablist" data-scrollable class="flex h-8 shrink-0 items-center gap-1 overflow-x-auto no-scrollbar">
+      <div role="tablist" data-scrollable class="flex h-8 shrink-0 items-center gap-1 overflow-x-auto scroll-pe-8 no-scrollbar">
         <For each={state.tabs}>
           {(tab) => (
             <div
@@ -585,16 +626,24 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
             </div>
           )}
         </For>
-        <IconButton
-          ref={(element) => {
-            newTabButton = element
+        <div
+          class="sticky end-0 shrink-0"
+          classList={{
+            "bg-v2-background-bg-base": props.docked && !state.expanded,
+            "bg-v2-background-bg-deep": !props.docked || state.expanded,
           }}
-          icon={<Icon name="plus" />}
-          variant="ghost-muted"
-          size="small"
-          aria-label={language.t("browser.newTab")}
-          onClick={() => openTab("about:blank")}
-        />
+        >
+          <IconButton
+            ref={(element) => {
+              newTabButton = element
+            }}
+            icon={<Icon name="plus" />}
+            variant="ghost-muted"
+            size="small"
+            aria-label={language.t("browser.newTab")}
+            onClick={() => openTab("about:blank")}
+          />
+        </div>
       </div>
       <div class="flex h-8 shrink-0 items-center gap-1 rounded-[8px] bg-v2-background-bg-base px-1">
         <IconButton
@@ -616,7 +665,7 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
           variant="ghost-muted"
           size="small"
           aria-label={language.t("browser.reload")}
-          onClick={() => void onPage(() => host.reload())}
+          onClick={() => reload()}
         />
         <form
           class="relative flex min-w-0 flex-1"
@@ -759,7 +808,18 @@ function Panel(props: { pane: BrowserPane; docked?: () => void }) {
           <Show when={state.still}>
             {(still) => <img alt="" class="absolute inset-0 size-full" src={`data:image/png;base64,${still()}`} />}
           </Show>
-          <Show when={!state.still && active()?.url === "about:blank"}>
+          <Show when={!state.still && active()?.failed}>
+            <div role="alert" class="flex size-full flex-col items-start justify-center gap-2 px-10">
+              <div class="text-14-medium text-v2-text-text-base">{language.t("browser.failed.title")}</div>
+              <div class="text-13-regular text-v2-text-text-muted">
+                {language.t("browser.failed.description", { site: hostOf(active()!.url) })}
+              </div>
+              <Button variant="neutral" size="small" class="mt-2" onClick={() => reload()}>
+                {language.t("browser.failed.retry")}
+              </Button>
+            </div>
+          </Show>
+          <Show when={!state.still && !active()?.failed && active()?.url === "about:blank"}>
             <div data-scrollable class="flex size-full min-h-0 flex-col gap-1 overflow-y-auto px-8 py-10">
               <Show when={state.history.length}>
                 <div class="px-2 pb-1 text-12-regular text-v2-text-text-muted">{language.t("browser.recents")}</div>
