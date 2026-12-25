@@ -15,7 +15,9 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
-import { freeTag, needsPlan } from "@/providers/models/models"
+import { freeTag, isModelLocked } from "@/providers/models/models"
+import { DialogPlans } from "@/billing/plans-dialog"
+import { useOptionalCryzoBilling } from "@/billing/state"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { popularProviders } from "@/providers/catalog/providers"
 import { Button } from "@opencode/ui/button"
@@ -85,14 +87,19 @@ const ModelList: Component<{
   open?: boolean
   provider?: string
   onSelect: () => void
+  onLocked?: () => void
   model?: ModelState
 }> = (props) => {
   const language = useLanguage()
   const usage = createModelUsage({ refresh: true })
+  const billing = useOptionalCryzoBilling()
+  const locked = (item: ModelItem) => isModelLocked(item, billing?.current()?.plan)
 
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
+    isLocked: locked,
+    onLocked: props.onLocked,
     onSelect: props.onSelect,
   })
 
@@ -197,9 +204,6 @@ const ModelList: Component<{
                   <Show when={freeTag(item)}>
                     <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
                   </Show>
-                  <Show when={needsPlan(item)}>
-                    <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
-                  </Show>
                   <Show when={item.latest}>
                     <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
                   </Show>
@@ -207,8 +211,15 @@ const ModelList: Component<{
                 </div>
               </div>
               <div data-slot="settings-row-control" class="size-4">
-                <Show when={controller.current() === modelKey(item)}>
-                  <Icon name="check" size="small" class="shrink-0 text-v2-icon-icon-base" />
+                <Show
+                  when={locked(item)}
+                  fallback={
+                    <Show when={controller.current() === modelKey(item)}>
+                      <Icon name="check" size="small" class="shrink-0 text-v2-icon-icon-base" />
+                    </Show>
+                  }
+                >
+                  <Icon name="lock" size="small" class="shrink-0 text-v2-text-text-faint" />
                 </Show>
               </div>
             </button>
@@ -299,7 +310,6 @@ export function ModelSelectorDrawerNext(props: {
   onClose?: () => void
 }) {
   const dialog = useDialog()
-  const location = useWorkspaceLocation()
 
   const controller = createModelSelectorController({
     model: props.model,
@@ -314,18 +324,15 @@ export function ModelSelectorDrawerNext(props: {
     void dialog.show(() => <DialogManageModels />)
   }
 
-  const connect = async () => {
-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
-    void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
-  }
+  const upgrade = () => void dialog.show(() => <DialogPlans reason="model" origin="model_picker" />)
 
   return (
     <ModelDrawer
       trigger={props.trigger}
       onManage={manage}
+      onUpgrade={upgrade}
       model={props.model}
       provider={props.provider}
-      onConnect={connect}
       chatgptPlan={chatgptPlan()}
       onClose={() => props.onClose?.()}
     />
@@ -339,7 +346,7 @@ function ModelDrawer(props: {
   chatgptPlan?: boolean
   onClose: () => void
   onManage: () => void
-  onConnect?: () => void
+  onUpgrade?: () => void
 }) {
   const language = useLanguage()
 
@@ -347,7 +354,7 @@ function ModelDrawer(props: {
     open: boolean
     loaded: boolean
     restoreTrigger: boolean
-    action?: "select" | "manage" | "connect"
+    action?: "select" | "manage" | "upgrade"
   }>({
     open: false,
     loaded: false,
@@ -391,8 +398,8 @@ function ModelDrawer(props: {
                 return
               }
 
-              if (action === "connect") {
-                props.onConnect?.()
+              if (action === "upgrade") {
+                props.onUpgrade?.()
 
                 return
               }
@@ -412,6 +419,7 @@ function ModelDrawer(props: {
                   open={store.open}
                   model={props.model}
                   provider={props.provider}
+                  onLocked={() => setStore({ open: false, action: "upgrade", restoreTrigger: false })}
                   onSelect={() => setStore({ open: false, action: "select", restoreTrigger: false })}
                 />
               </div>
@@ -424,16 +432,6 @@ function ModelDrawer(props: {
                 >
                   {language.t("dialog.model.manage")}
                 </Button>
-                <Show when={props.onConnect}>
-                  <Button
-                    variant="ghost"
-                    class="w-full !h-10 !justify-start"
-                    icon="plus"
-                    onClick={() => setStore({ open: false, action: "connect", restoreTrigger: false })}
-                  >
-                    {language.t("command.provider.connect")}
-                  </Button>
-                </Show>
                 <Show when={props.chatgptPlan}>
                   <div class="flex min-h-10 items-center gap-2 border-t border-v2-border-border-muted px-3 py-2 text-[13px] leading-5 text-v2-text-text-base">
                     <ProviderModelIcon provider={{ id: "openai", name: "OpenAI" }} class="shrink-0" />
@@ -459,6 +457,8 @@ function ModelDrawer(props: {
 function createModelSelectorController(input: {
   provider: () => string | undefined
   model?: ModelState
+  isLocked?: (item: ModelItem) => boolean
+  onLocked?: () => void
   onSelect: () => void
 }) {
   const model = input.model ?? useLocal().model
@@ -496,6 +496,11 @@ function createModelSelectorController(input: {
       return value ? modelKey(value) : undefined
     },
     select: (item: ModelItem, variant?: string | null) => {
+      if (input.isLocked?.(item)) {
+        input.onLocked?.()
+
+        return
+      }
       model.set({ modelID: item.id, providerID: item.provider.id }, { recent: true })
 
       if (variant !== undefined) model.variant.set(variant ?? undefined)
@@ -615,10 +620,14 @@ function ChatgptPlanFooter() {
 export function DialogSelectModelNext(props: { provider?: string; model?: ModelState }) {
   const dialog = useDialog()
   const language = useLanguage()
+  const billing = useOptionalCryzoBilling()
+  const locked = (item: ModelItem) => isModelLocked(item, billing?.current()?.plan)
 
   const controller = createModelSelectorController({
     model: props.model,
     provider: () => props.provider,
+    isLocked: locked,
+    onLocked: () => void dialog.show(() => <DialogPlans reason="model" origin="model_picker" />),
     onSelect: () => dialog.close(),
   })
 
@@ -675,14 +684,6 @@ export function DialogSelectModelNext(props: { provider?: string; model?: ModelS
   const manage = async () => {
     const { DialogManageModels } = await import("./manage")
     void dialog.show(() => <DialogManageModels />)
-  }
-
-  const location = useWorkspaceLocation()
-
-  const connect = async () => {
-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
-    // The model chosen after connecting applies to this composer.
-    void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
   }
 
   const triangle = createSafeTriangle({
@@ -938,18 +939,24 @@ export function DialogSelectModelNext(props: { provider?: string; model?: ModelS
           <Show when={freeTag(item())}>
             <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
           </Show>
-          <Show when={needsPlan(item())}>
-            <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
-          </Show>
           <Show when={item().latest}>
             <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
           </Show>
         </span>
         <Show when={usage(item())}>{(value) => <ModelUsageTag usage={value()} />}</Show>
-        <Show when={active()}>
-          <span data-slot="model-dialog-variant">
-            <span class="truncate capitalize">{variant(item()) ?? language.t("common.default")}</span>
-            <Icon name="chevron-right" size="small" />
+        <Show
+          when={locked(item())}
+          fallback={
+            <Show when={active()}>
+              <span data-slot="model-dialog-variant">
+                <span class="truncate capitalize">{variant(item()) ?? language.t("common.default")}</span>
+                <Icon name="chevron-right" size="small" />
+              </span>
+            </Show>
+          }
+        >
+          <span class="ml-auto flex size-4 shrink-0 items-center justify-center">
+            <Icon name="lock" size="small" class="text-v2-text-text-faint" />
           </span>
         </Show>
       </button>
@@ -986,29 +993,14 @@ export function DialogSelectModelNext(props: { provider?: string; model?: ModelS
             onQuery={setSearch}
             placeholder={language.t("dialog.model.search.placeholder")}
             trailing={
-              <>
-                <Tooltip
-                  placement="top"
-                  gutter={4}
-                  value={language.t("command.provider.connect")}
-                  ignoreSafeArea={false}
-                >
-                  <IconButton
-                    variant="ghost-muted"
-                    icon={<Icon name="plus" size="small" />}
-                    aria-label={language.t("command.provider.connect")}
-                    onClick={connect}
-                  />
-                </Tooltip>
-                <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
-                  <IconButton
-                    variant="ghost-muted"
-                    icon={<Icon name="outline-sliders" size="small" />}
-                    aria-label={language.t("dialog.model.manage")}
-                    onClick={manage}
-                  />
-                </Tooltip>
-              </>
+              <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
+                <IconButton
+                  variant="ghost-muted"
+                  icon={<Icon name="outline-sliders" size="small" />}
+                  aria-label={language.t("dialog.model.manage")}
+                  onClick={manage}
+                />
+              </Tooltip>
             }
             items={rows()}
             key={(row) => row.id}

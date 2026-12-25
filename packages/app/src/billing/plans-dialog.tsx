@@ -21,7 +21,7 @@ const topUp = "topup"
  * refused for want of credits, as Lovable opens its plans instead of building. It closes by itself
  * once the payment made in the browser arrives.
  */
-export function DialogPlans(props: { reason?: PlansReason }) {
+export function DialogPlans(props: { reason?: PlansReason; origin?: string }) {
   const billing = useCryzoBilling()
   const dialog = useDialog()
   const language = useLanguage()
@@ -29,7 +29,14 @@ export function DialogPlans(props: { reason?: PlansReason }) {
   const sdk = useServerSDK()
   const [state, setState] = createStore({ choice: "", from: undefined as undefined | { plan: string; credits: number } })
 
-  onMount(() => track({ url: sdk.url, password: sdk.http.password }, platform, "plan_viewed"))
+  onMount(() =>
+    track(
+      { url: sdk.url, password: sdk.http.password },
+      platform,
+      "plan_viewed",
+      { origin: props.origin ?? props.reason ?? "direct" },
+    ),
+  )
 
   const options = createMemo(() => {
     const value = billing.current()

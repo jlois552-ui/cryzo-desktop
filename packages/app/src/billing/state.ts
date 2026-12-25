@@ -116,3 +116,12 @@ export function useCryzoBilling() {
       }),
   }
 }
+
+/** Like `useCryzoBilling`, returning undefined when mounted outside a QueryClientProvider (e.g. isolated stories). */
+export function useOptionalCryzoBilling(): CryzoBilling | undefined {
+  try {
+    return useCryzoBilling()
+  } catch {
+    return undefined
+  }
+}

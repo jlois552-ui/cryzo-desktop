@@ -24,6 +24,12 @@ export const isFreeModel = (model: { provider: { id: string }; cost?: { input: n
 export const needsPlan = (model: { provider: { id: string }; cost?: { input: number } }) =>
   model.provider.id === "cryzo" && !isFreeModel(model)
 
+/** Whether a Cryzo plan model is locked for the current billing plan (`undefined`/`null`/`"free"`). */
+export const isModelLocked = (
+  model: { provider: { id: string }; cost?: { input: number } },
+  plan: string | null | undefined,
+) => needsPlan(model) && (!plan || plan === "free")
+
 /**
  * Whether the picker tags a model "Free". Of Cryzo's own, only the OpenRouter free models (`:free`)
  * are; DeepSeek and Qwen count toward the free allowance and then spend credits, so they stay plain.

@@ -14,7 +14,7 @@ import { useSettings } from "@/settings/model"
 import { WindowsAppMenu } from "./windows-menu"
 import { applyPath, backPath, forwardPath, type HistoryLocation } from "./history"
 import { TitlebarTabStrip } from "@/shell/titlebar/tab-strip"
-import { macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
+import { SidebarToggle } from "@/shell/sidebar-toggle"
 import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
@@ -44,7 +44,7 @@ export const goBackCommand = { id: "common.goBack", keybind: "mod+[" }
 
 export const goForwardCommand = { id: "common.goForward", keybind: "mod+]" }
 
-const titlebarHeight = 36
+const titlebarHeight = 40
 
 const windowsTitlebarHeight = 44 // Includes the content inset; matches the native Windows overlay.
 
@@ -52,9 +52,7 @@ const minTitlebarZoom = 0.25
 
 const windowsControlsBaseWidth = 138 // 3 native Windows caption buttons at 46px each.
 
-const macTrafficLightsBaseWidth = 68
-
-const macTrafficLightsTopClearance = 28
+const macTrafficLightsBaseWidth = 74
 
 // Matches the desktop window's `trafficLightPosition`.
 const macTrafficLightsDefaultPosition = { x: 14, y: 14 }
@@ -80,7 +78,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   const windows = createMemo(() => platform.platform === "desktop" && platform.os === "windows")
   const linux = createMemo(() => platform.platform === "desktop" && platform.os === "linux")
   const macTrafficLights = createMemo(() => mac() && !platform.windowFullscreen?.())
-  const macVerticalTabs = createMemo(() => mac() && !!props.verticalTabs)
   const zoom = () => platform.webviewZoom?.() ?? 1
   const titlebarZoom = () => (windows() ? Math.max(zoom(), minTitlebarZoom) : zoom())
 
@@ -94,13 +91,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
   const windowsControlsWidth = () => `${windowsControlsBaseWidth / Math.max(titlebarZoom(), 1)}px`
 
-  // The vertical sidebar header's center line scales with zoom, so the 14pt traffic lights follow it. The horizontal
-  // titlebar stays at the window's default position.
+  // Keep the macOS traffic lights centered on the unified top titlebar.
   createEffect(() => {
     if (!mac()) return
-    void platform.setTrafficLightsPosition?.(
-      macVerticalTabs() ? macVerticalTrafficLights(zoom()) : macTrafficLightsDefaultPosition,
-    )
+    void platform.setTrafficLightsPosition?.(macTrafficLightsDefaultPosition)
   })
 
   const [history, setHistory] = createStore<{
@@ -127,8 +121,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   })
 
   const titlebarItems = useTitlebarItems()
-  const hideVerticalTitlebar = createMemo(() => !!props.verticalTabs && !windows())
-  const homeInSidebarHeader = () => !windows() && !macTrafficLights()
 
   const back = () => {
     const next = backPath(history)
@@ -164,9 +156,10 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
   return (
     <header
       data-slot="titlebar-v2"
-      hidden={hideVerticalTitlebar()}
       classList={{
-        "shrink-0 relative flex flex-row h-9 bg-v2-background-bg-deep overflow-visible": true,
+        "shrink-0 relative flex flex-row bg-v2-background-bg-deep overflow-visible": true,
+        "h-10": !mobile(),
+        "h-9": mobile(),
         "order-last": bottom(),
       }}
       style={{
@@ -572,11 +565,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
             return (
               <div
-                class="h-full flex-1 overflow-hidden flex flex-row items-center gap-1.5 px-2 md:pe-3"
+                class="h-full flex-1 overflow-hidden flex flex-row items-center gap-1 px-2 md:pe-3"
                 classList={{
-                  "pt-[max(0px,calc(8px-env(safe-area-inset-top,0px)))]": !bottom() && !windows() && !mobileTop(),
+                  "pt-[max(0px,calc(8px-env(safe-area-inset-top,0px)))]":
+                    !bottom() && !windows() && !mobileTop() && !props.verticalTabs,
                   "pb-[max(0px,calc(8px-var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))))]": bottom(),
-                  "pl-4": macTrafficLights(),
+                  "pl-3": macTrafficLights(),
                   // Center the 20px app icon over the sidebar's 16px icon column.
                   "ps-3.5": windows(),
                 }}
@@ -584,8 +578,33 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 <Show when={windows() || linux()}>
                   <WindowsAppMenu command={command} platform={platform} />
                 </Show>
-                <Show when={windows() && props.verticalTabs}>
-                  <SidebarToggle />
+                <Show when={props.verticalTabs && !mobile()}>
+                  <div
+                    data-slot="titlebar-nav"
+                    class="flex shrink-0 items-center gap-0.5 [app-region:no-drag]"
+                  >
+                    <IconButton
+                      variant="ghost-muted"
+                      size="large"
+                      icon={<Icon name="outline-arrow-left" />}
+                      aria-label={language.t("common.goBack")}
+                      title={`${language.t("common.goBack")} (${command.keybind("common.goBack")})`}
+                      disabled={!backPath(history)}
+                      onClick={back}
+                    />
+                    <IconButton
+                      variant="ghost-muted"
+                      size="large"
+                      icon={<Icon name="outline-arrow-right" />}
+                      aria-label={language.t("common.goForward")}
+                      title={`${language.t("common.goForward")} (${command.keybind("common.goForward")})`}
+                      disabled={!forwardPath(history)}
+                      onClick={forward}
+                    />
+                    <div class="ms-0.5 flex shrink-0 items-center">
+                      <SidebarToggle />
+                    </div>
+                  </div>
                 </Show>
 
                 <Show
@@ -732,77 +751,24 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             mount={mount}
                             ref={(element) => (element.className = "flex size-full min-h-0 flex-col")}
                           >
-                            <Show when={!windows()}>
-                              {/* Shares the session header's 48px center line. Without traffic lights, Home fills the
-                                  start so the row doesn't leave an empty band. */}
-                              <div
-                                data-slot="sidebar-header"
-                                data-home={homeInSidebarHeader() ? "" : undefined}
-                                class="flex w-full shrink-0 gap-2"
-                                classList={{
-                                  "items-start pt-2.5 pb-1": homeInSidebarHeader(),
-                                  "mb-2 h-12 items-center": !homeInSidebarHeader(),
-                                }}
-                                style={{
-                                  "min-height": macVerticalTabs()
-                                    ? `${macTrafficLightsTopClearance / zoom()}px`
-                                    : undefined,
-                                }}
-                                data-tauri-drag-region
-                              >
-                                <Show when={macTrafficLights()}>
-                                  {/* The sidebar's 18px start padding already covers part of the traffic lights. */}
-                                  <div
-                                    class="shrink-0"
-                                    style={{
-                                      width: `calc(${macVerticalTrafficLights(zoom()).width / zoom()}px - 18px)`,
-                                    }}
-                                    aria-hidden="true"
+                            <div class="flex w-full shrink-0 flex-col gap-1">
+                              <div class="flex w-full shrink-0 items-center gap-1">
+                                <div class="min-w-0 flex-1">
+                                  <RecentlyClosedTabsMenu
+                                    vertical
+                                    onNewTab={openNewTab}
+                                    keybind={command.keybind("tab.new")}
                                   />
-                                </Show>
-                                <Show when={homeInSidebarHeader()} fallback={<div class="flex-1" />}>
-                                  <div class="min-w-0 flex-1">{homeButton()}</div>
-                                </Show>
-                                {/* Optically aligns the toggle's glyph with the selected session's end edge. */}
-                                <div class="-me-0.5 flex shrink-0">
-                                  <SidebarToggle handoff="out" />
                                 </div>
+                                <IconButton
+                                  variant="ghost-muted"
+                                  icon={<Icon name="magnifying-glass" />}
+                                  aria-label={language.t("command.session.search")}
+                                  title={`${language.t("command.session.search")} (${command.keybind("sessions.search")})`}
+                                  onClick={() => command.trigger("sessions.search")}
+                                />
                               </div>
-                            </Show>
-                            {/* Cline's order: history and search, then new session and the app's places. */}
-                            <div class="flex h-8 w-full shrink-0 items-center gap-0.5">
-                              <IconButton
-                                variant="ghost-muted"
-                                icon={<Icon name="outline-arrow-left" />}
-                                aria-label={language.t("common.goBack")}
-                                title={language.t("common.goBack")}
-                                disabled={!backPath(history)}
-                                onClick={back}
-                              />
-                              <IconButton
-                                variant="ghost-muted"
-                                icon={<Icon name="outline-arrow-right" />}
-                                aria-label={language.t("common.goForward")}
-                                title={language.t("common.goForward")}
-                                disabled={!forwardPath(history)}
-                                onClick={forward}
-                              />
-                              <div class="flex-1" />
-                              <IconButton
-                                variant="ghost-muted"
-                                icon={<Icon name="magnifying-glass" />}
-                                aria-label={language.t("command.session.search")}
-                                title={`${language.t("command.session.search")} (${command.keybind("sessions.search")})`}
-                                onClick={() => command.trigger("sessions.search")}
-                              />
-                            </div>
-                            <div class="mt-1 flex w-full shrink-0 flex-col gap-1">
-                              <RecentlyClosedTabsMenu
-                                vertical
-                                onNewTab={openNewTab}
-                                keybind={command.keybind("tab.new")}
-                              />
-                              <Show when={!homeInSidebarHeader()}>{homeButton()}</Show>
+                              {homeButton()}
                               {appsButton()}
                               <AddonSidebarButtons row={row} />
                             </div>

@@ -485,17 +485,21 @@ pub async fn page_act(
         match action {
             "click" => click(&*pane, &node).await?,
             "hover" => {
-                let (x, y) = center(&*pane, &node)
+                let target = box_model(&*pane, &node)
                     .await
                     .with_context(|| format!("{element} has no place on the page"))?;
+                animate_cursor(&*pane, target, "hover").await;
                 pane.cdp(
                     "Input.dispatchMouseEvent",
-                    json!({"type":"mouseMoved","x":x,"y":y}),
+                    json!({"type":"mouseMoved","x":target.x,"y":target.y}),
                 )
                 .await?;
             }
             "type" => {
                 let text = text.context("type needs text")?;
+                if let Some(target) = box_model(&*pane, &node).await {
+                    animate_cursor(&*pane, target, "type").await;
+                }
                 // Clear the field so the text replaces it, then insert it the way typing would, so
                 // page frameworks see normal input events. A label stands for its field, and a
                 // wrapper that hands its focus on (code editors) for the one that got it.
@@ -523,6 +527,9 @@ pub async fn page_act(
             }
             "select" => {
                 let text = text.context("select needs the option's text")?;
+                if let Some(target) = box_model(&*pane, &node).await {
+                    animate_cursor(&*pane, target, "select").await;
+                }
                 let picked = call(
                 "function(v){ const o = [...(this.options || [])].find(o => o.text.trim() === v || o.value === v); if (!o) return false; this.value = o.value; this.dispatchEvent(new Event('input', {bubbles: true})); this.dispatchEvent(new Event('change', {bubbles: true})); return true }",
                 json!([{"value":text}]),
@@ -552,6 +559,9 @@ pub async fn page_act(
                         bail!("press supports Enter, Tab, Escape, Backspace, ArrowDown and ArrowUp")
                     }
                 };
+                if let Some(target) = box_model(&*pane, &node).await {
+                    animate_cursor(&*pane, target, "press").await;
+                }
                 pane.cdp("DOM.focus", node).await?;
                 for kind in ["keyDown", "keyUp"] {
                     let typed = if kind == "keyDown" { typed } else { "" };
@@ -562,7 +572,11 @@ pub async fn page_act(
                 .await?;
                 }
             }
-            "scroll_into_view" => {}
+            "scroll_into_view" => {
+                if let Some(target) = box_model(&*pane, &node).await {
+                    animate_cursor(&*pane, target, "scroll_into_view").await;
+                }
+            }
             _ => bail!("action must be click, hover, type, select, press or scroll_into_view"),
         }
         anyhow::Ok(())
@@ -589,11 +603,12 @@ pub async fn page_act(
 /// Clicks an element with a real mouse click in its middle. One without a box (zero-sized, behind
 /// a menu) still takes a DOM click.
 async fn click(pane: &dyn PaneHost, node: &Value) -> Result<()> {
-    if let Some((x, y)) = center(pane, node).await {
+    if let Some(target) = box_model(pane, node).await {
+        animate_cursor(pane, target, "click").await;
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             pane.cdp(
                 "Input.dispatchMouseEvent",
-                json!({"type":kind,"x":x,"y":y,"button":"left","clickCount":1}),
+                json!({"type":kind,"x":target.x,"y":target.y,"button":"left","clickCount":1}),
             )
             .await?;
         }
@@ -633,20 +648,243 @@ async fn option_named(pane: &dyn PaneHost, text: &str) -> Result<Option<i64>> {
         .and_then(|node| node["backendDOMNodeId"].as_i64()))
 }
 
-/// The middle of an element's content box in the page's CSS pixels, where a click lands.
-async fn center(pane: &dyn PaneHost, node: &Value) -> Option<(f64, f64)> {
+#[derive(Clone, Copy, Debug)]
+struct ElementBox {
+    x: f64,
+    y: f64,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The content box and center of an element in the page's CSS pixels, where an action lands.
+async fn box_model(pane: &dyn PaneHost, node: &Value) -> Option<ElementBox> {
     let model = pane.cdp("DOM.getBoxModel", node.clone()).await.ok()?;
     let quad = model["model"]["content"]
         .as_array()?
         .iter()
         .filter_map(Value::as_f64)
         .collect::<Vec<_>>();
-    (quad.len() == 8).then(|| {
-        (
-            (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
-            (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0,
-        )
+    if quad.len() != 8 {
+        return None;
+    }
+    let left = quad[0].min(quad[2]).min(quad[4]).min(quad[6]);
+    let right = quad[0].max(quad[2]).max(quad[4]).max(quad[6]);
+    let top = quad[1].min(quad[3]).min(quad[5]).min(quad[7]);
+    let bottom = quad[1].max(quad[3]).max(quad[5]).max(quad[7]);
+    Some(ElementBox {
+        x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0,
+        y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0,
+        left,
+        top,
+        width: (right - left).max(0.0),
+        height: (bottom - top).max(0.0),
     })
+}
+
+/// Builds a self-contained, CSP-safe Shadow DOM cursor animation expression so the user watches
+/// the agent's pointer glide to the target element and click/type/hover inside the built-in pane.
+fn cursor_script(target: ElementBox, action: &str) -> String {
+    let label = match action {
+        "click" => "Clicking",
+        "hover" => "Hovering",
+        "type" => "Typing",
+        "select" => "Selecting",
+        "press" => "Pressing",
+        "scroll_into_view" => "Scrolling",
+        _ => "Working",
+    };
+    let pulse = matches!(action, "click" | "select" | "type");
+    let payload = json!({
+        "x": target.x,
+        "y": target.y,
+        "left": target.left,
+        "top": target.top,
+        "width": target.width,
+        "height": target.height,
+        "label": label,
+        "pulse": pulse,
+    });
+    format!(
+        r##"(async () => {{
+  const d = {payload};
+  if (!document.documentElement) return;
+  let s = window.__cryzoAgentCursor;
+  if (!s || !s.host || !s.host.isConnected) {{
+    const host = document.createElement("div");
+    host.id = "__cryzo-agent-cursor";
+    host.setAttribute("aria-hidden", "true");
+    Object.assign(host.style, {{
+      position: "fixed",
+      inset: "0",
+      pointerEvents: "none",
+      zIndex: "2147483647",
+      overflow: "hidden",
+      opacity: "0",
+      transition: "opacity 220ms ease"
+    }});
+    const root = host.attachShadow({{ mode: "closed" }});
+
+    const box = document.createElement("div");
+    Object.assign(box.style, {{
+      position: "fixed",
+      left: "0",
+      top: "0",
+      width: "0",
+      height: "0",
+      borderRadius: "6px",
+      border: "1.5px solid rgba(59, 130, 246, 0.55)",
+      background: "rgba(59, 130, 246, 0.08)",
+      boxSizing: "border-box",
+      opacity: "0",
+      transition: "opacity 180ms ease, left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease"
+    }});
+
+    const ripple = document.createElement("div");
+    Object.assign(ripple.style, {{
+      position: "fixed",
+      left: "0",
+      top: "0",
+      width: "28px",
+      height: "28px",
+      marginLeft: "-14px",
+      marginTop: "-14px",
+      borderRadius: "9999px",
+      border: "2px solid rgba(59, 130, 246, 0.85)",
+      background: "rgba(59, 130, 246, 0.16)",
+      boxSizing: "border-box",
+      opacity: "0",
+      transform: "scale(0.3)"
+    }});
+
+    const pointer = document.createElement("div");
+    Object.assign(pointer.style, {{
+      position: "fixed",
+      left: "0",
+      top: "0",
+      willChange: "transform",
+      filter: "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.28))"
+    }});
+
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", "22");
+    svg.setAttribute("height", "22");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.style.display = "block";
+    svg.style.marginLeft = "-4px";
+    svg.style.marginTop = "-3px";
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M4.5 3.5L19 11.2L12.4 13.1L9.6 19.6L4.5 3.5Z");
+    path.setAttribute("fill", "#111827");
+    path.setAttribute("stroke", "#ffffff");
+    path.setAttribute("stroke-width", "1.7");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+
+    const pill = document.createElement("div");
+    Object.assign(pill.style, {{
+      position: "absolute",
+      left: "16px",
+      top: "17px",
+      padding: "2px 7px",
+      borderRadius: "9999px",
+      background: "rgba(17, 24, 39, 0.88)",
+      color: "#ffffff",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif",
+      fontSize: "11px",
+      fontWeight: "500",
+      lineHeight: "15px",
+      letterSpacing: "0.01em",
+      whiteSpace: "nowrap",
+      boxShadow: "0 2px 6px rgba(0, 0, 0, 0.2)"
+    }});
+
+    pointer.appendChild(svg);
+    pointer.appendChild(pill);
+    root.appendChild(box);
+    root.appendChild(ripple);
+    root.appendChild(pointer);
+    document.documentElement.appendChild(host);
+
+    const startX = Math.round(Math.max(40, (window.innerWidth || 800) * 0.65));
+    const startY = Math.round(Math.max(40, (window.innerHeight || 600) * 0.65));
+    pointer.style.transform = `translate3d(${{startX}}px, ${{startY}}px, 0)`;
+    s = {{ host, box, ripple, pointer, svg, pill, x: startX, y: startY, hideTimer: null }};
+    window.__cryzoAgentCursor = s;
+  }}
+
+  if (s.hideTimer) clearTimeout(s.hideTimer);
+  s.host.style.opacity = "1";
+  s.pill.textContent = d.label;
+
+  if (d.width > 0 && d.height > 0) {{
+    s.box.style.left = `${{d.left - 2}}px`;
+    s.box.style.top = `${{d.top - 2}}px`;
+    s.box.style.width = `${{d.width + 4}}px`;
+    s.box.style.height = `${{d.height + 4}}px`;
+    s.box.style.opacity = "1";
+  }} else {{
+    s.box.style.opacity = "0";
+  }}
+
+  const fromX = s.x;
+  const fromY = s.y;
+  const dist = Math.hypot(d.x - fromX, d.y - fromY);
+  const duration = Math.round(Math.max(150, Math.min(340, dist * 0.55)));
+  const from = `translate3d(${{fromX}}px, ${{fromY}}px, 0)`;
+  const to = `translate3d(${{d.x}}px, ${{d.y}}px, 0)`;
+
+  if (typeof s.pointer.animate === "function") {{
+    const anim = s.pointer.animate([{{ transform: from }}, {{ transform: to }}], {{
+      duration,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      fill: "forwards"
+    }});
+    await anim.finished.catch(() => undefined);
+    s.pointer.style.transform = to;
+    anim.cancel();
+  }} else {{
+    s.pointer.style.transform = to;
+  }}
+
+  s.x = d.x;
+  s.y = d.y;
+
+  if (d.pulse && typeof s.ripple.animate === "function") {{
+    s.ripple.style.left = `${{d.x}}px`;
+    s.ripple.style.top = `${{d.y}}px`;
+    s.ripple.animate(
+      [
+        {{ opacity: 0.9, transform: "scale(0.35)" }},
+        {{ opacity: 0, transform: "scale(2.1)" }}
+      ],
+      {{ duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" }}
+    );
+    s.svg.animate(
+      [
+        {{ transform: "scale(1)" }},
+        {{ transform: "scale(0.84)" }},
+        {{ transform: "scale(1)" }}
+      ],
+      {{ duration: 180, easing: "ease-out" }}
+    );
+  }}
+
+  s.hideTimer = setTimeout(() => {{
+    s.host.style.opacity = "0";
+    s.box.style.opacity = "0";
+  }}, 3500);
+  return true;
+}})()"##
+    )
+}
+
+/// Glides the visible agent cursor to `target` before an action fires. Purely visual, so any error
+/// (for instance on a page mid-navigation) is ignored and never blocks the real interaction.
+async fn animate_cursor(pane: &dyn PaneHost, target: ElementBox, action: &str) {
+    let _ = evaluate(pane, &cursor_script(target, action)).await;
 }
 
 /// The pane's page as the user sees it, as tool content: a line of text and the picture as a
@@ -1008,5 +1246,27 @@ mod tests {
         assert_eq!(opened(redirected, "https://shop.example/").await, Ok(()));
         let jump = |page: &mut (String, bool, bool), url: &str| page.0 = url.to_owned();
         assert_eq!(opened(jump, "http://localhost:3000/#prices").await, Ok(()));
+    }
+
+    #[test]
+    fn cursor_script_uses_hidden_shadow_dom_and_action_labels() {
+        let target = ElementBox {
+            x: 120.5,
+            y: 240.0,
+            left: 80.0,
+            top: 220.0,
+            width: 81.0,
+            height: 40.0,
+        };
+        let click = cursor_script(target, "click");
+        assert!(click.contains("aria-hidden"));
+        assert!(click.contains("pointerEvents: \"none\""));
+        assert!(click.contains("attachShadow"));
+        assert!(click.contains("\"Clicking\""));
+        assert!(click.contains("\"pulse\":true"));
+
+        let hover = cursor_script(target, "hover");
+        assert!(hover.contains("\"Hovering\""));
+        assert!(hover.contains("\"pulse\":false"));
     }
 }

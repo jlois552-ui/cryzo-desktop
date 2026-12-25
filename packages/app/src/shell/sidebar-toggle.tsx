@@ -1,12 +1,10 @@
 import { createEffect, onCleanup, Show } from "solid-js"
-import { createMediaQuery } from "@solid-primitives/media"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
-import { usePlatform } from "@/runtime/platform/platform"
 import { useSettings } from "@/settings/model"
 import { sidebarUnread } from "@/shell/sidebar-peek"
 
@@ -40,9 +38,6 @@ export function macVerticalTrafficLights(zoom: number) {
 
   return { x: inset, y: inset, width: inset + macTrafficLightsBaseWidth - 14 }
 }
-
-// Matches the horizontal titlebar, whose first control starts 16px past the traffic lights.
-const macTrafficLightsGap = 16
 
 // The toggle's 28px plus a 4px gap before the header contents.
 const slotWidth = 32
@@ -140,26 +135,15 @@ export function SidebarToggle(props: { handoff?: "out" | "in" }) {
   )
 }
 
-// Where the collapsed sidebar's toggle sits at the start of the content area. Windows keeps its titlebar in vertical
-// tabs mode, so the toggle lives there instead.
+// The unified top titlebar now hosts the sidebar toggle and history arrows across desktop platforms,
+// so no floating collapsed toggle needs to overlap content headers.
 function useCollapsedSlot() {
-  const platform = usePlatform()
   const settings = useSettings()
-  const desktop = createMediaQuery("(min-width: 768px)")
-  const windows = () => platform.platform === "desktop" && platform.os === "windows"
-  const mac = () => platform.platform === "desktop" && platform.os === "macos" && !platform.windowFullscreen?.()
 
   return {
-    visible: () => desktop() && !windows(),
+    visible: () => false,
     open: settings.appearance.sidebarOpen,
-    // Lays the toggle out as if the traffic lights were the header's first control.
-    width: () =>
-      mac()
-        ? macVerticalTrafficLights(platform.webviewZoom?.() ?? 1).width / (platform.webviewZoom?.() ?? 1) +
-          macTrafficLightsGap -
-          contentStart +
-          slotWidth
-        : slotWidth,
+    width: () => 0,
   }
 }
 

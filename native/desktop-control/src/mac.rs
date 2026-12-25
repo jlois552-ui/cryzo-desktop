@@ -27,9 +27,9 @@ use core_foundation::{
 use core_graphics::{
     event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField},
     event_source::{CGEventSource, CGEventSourceStateID},
-    geometry::{CGPoint, CGSize},
+    geometry::{CGPoint, CGRect, CGSize},
     window::{
-        copy_window_info, kCGNullWindowID, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
+        copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
         kCGWindowListOptionOnScreenOnly, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
     },
 };
@@ -90,6 +90,39 @@ unsafe extern "C" {
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
 }
 
+unsafe extern "C" {
+    static _dispatch_main_q: c_void;
+    fn dispatch_sync_f(
+        queue: *const c_void,
+        context: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+    );
+    fn pthread_main_np() -> i32;
+}
+
+/// Runs `work` on the main thread and waits for it.
+fn on_main<T>(work: impl FnOnce() -> T) -> T {
+    // SAFETY: no arguments; says whether this is the main thread.
+    if unsafe { pthread_main_np() } != 0 {
+        return work();
+    }
+    struct Job<F, T>(Option<F>, Option<T>);
+    unsafe extern "C" fn run<F: FnOnce() -> T, T>(job: *mut c_void) {
+        // SAFETY: `on_main` passes its own job, and waits until this returns.
+        let job = unsafe { &mut *job.cast::<Job<F, T>>() };
+        job.1 = job.0.take().map(|work| work());
+    }
+    fn trampoline<F: FnOnce() -> T, T>(_: &F) -> unsafe extern "C" fn(*mut c_void) {
+        run::<F, T>
+    }
+    let run = trampoline(&work);
+    let mut job = Job(Some(work), None);
+    // SAFETY: the main queue lives as long as the process, and `job` outlives the call, which
+    // returns only once `run` has finished.
+    unsafe { dispatch_sync_f(&raw const _dispatch_main_q, (&raw mut job).cast(), run) };
+    job.1.expect("the main queue ran the job")
+}
+
 pub struct Mac;
 
 /// A retained AXUIElement.
@@ -121,13 +154,23 @@ impl Element {
         Self::owned(unsafe { AXUIElementCreateApplication(pid) })
     }
 
+    /// Asks the Accessibility API about this element. macOS answers a question about our own
+    /// window right here, on the calling thread, instead of asking another process. The web view in
+    /// it only answers on the main thread, and ends the app anywhere else.
+    fn ask<T>(&self, question: impl FnOnce() -> T) -> T {
+        if self.pid() == Some(std::process::id() as i32) {
+            return on_main(question);
+        }
+        question()
+    }
+
     fn attribute(&self, name: &str) -> Option<CFType> {
         let name = CFString::new(name);
         let mut value: CFTypeRef = std::ptr::null();
         // SAFETY: the element and the name are live; on success we own `value`.
-        let error = unsafe {
+        let error = self.ask(|| unsafe {
             AXUIElementCopyAttributeValue(self.0, name.as_concrete_TypeRef(), &mut value)
-        };
+        });
         (error == kAXErrorSuccess && !value.is_null())
             .then(|| unsafe { CFType::wrap_under_create_rule(value) })
     }
@@ -192,29 +235,31 @@ impl Element {
         let name = CFString::new(name);
         let mut settable = 0u8;
         // SAFETY: live element and name; writes one byte.
-        let error = unsafe {
+        let error = self.ask(|| unsafe {
             AXUIElementIsAttributeSettable(
                 self.0,
                 name.as_concrete_TypeRef(),
                 (&raw mut settable).cast(),
             )
-        };
+        });
         error == kAXErrorSuccess && settable != 0
     }
 
     fn set(&self, name: &str, value: &CFType) -> bool {
         let name = CFString::new(name);
         // SAFETY: live element, name and value.
-        unsafe {
+        self.ask(|| unsafe {
             AXUIElementSetAttributeValue(self.0, name.as_concrete_TypeRef(), value.as_CFTypeRef())
                 == kAXErrorSuccess
-        }
+        })
     }
 
     fn act(&self, action: &str) -> bool {
         let action = CFString::new(action);
         // SAFETY: live element and action name.
-        unsafe { AXUIElementPerformAction(self.0, action.as_concrete_TypeRef()) == kAXErrorSuccess }
+        self.ask(|| unsafe {
+            AXUIElementPerformAction(self.0, action.as_concrete_TypeRef()) == kAXErrorSuccess
+        })
     }
 
     fn pid(&self) -> Option<i32> {
@@ -226,13 +271,14 @@ impl Element {
     fn window_number(&self) -> Option<u32> {
         let mut number = 0u32;
         // SAFETY: live element; writes the window number.
-        (unsafe { _AXUIElementGetWindow(self.0, &mut number) } == kAXErrorSuccess && number != 0)
+        (self.ask(|| unsafe { _AXUIElementGetWindow(self.0, &mut number) }) == kAXErrorSuccess
+            && number != 0)
             .then_some(number)
     }
 }
 
-/// On-screen app windows, front to back, from the window server: (window number, pid, app).
-fn window_list() -> Vec<(u32, i32, String)> {
+/// On-screen app windows, front to back, from the window server: (window number, pid, app, bounds).
+fn window_list() -> Vec<(u32, i32, String, CGRect)> {
     let Some(list) = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
@@ -257,10 +303,19 @@ fn window_list() -> Vec<(u32, i32, String)> {
                 .and_then(|value| value.downcast::<CFString>())
                 .map(|name| name.to_string())
                 .unwrap_or_default();
+            let bounds = entry
+                .find(unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) })
+                .and_then(|value| {
+                    // SAFETY: the window server describes a window's bounds as a dictionary.
+                    let bounds = unsafe { CFDictionary::wrap_under_get_rule(value.as_CFTypeRef() as _) };
+                    CGRect::from_dict_representation(&bounds)
+                })
+                .unwrap_or_default();
             Some((
                 number(unsafe { kCGWindowNumber })? as u32,
                 number(unsafe { kCGWindowOwnerPID })? as i32,
                 app,
+                bounds,
             ))
         })
         .collect()
@@ -273,7 +328,7 @@ impl Backend for Mac {
         let list = window_list();
         let mut found = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for (_, pid, app) in &list {
+        for (_, pid, app, _) in &list {
             if !seen.insert(*pid) {
                 continue;
             }
@@ -290,7 +345,7 @@ impl Backend for Mac {
         // Front to back as the window server orders them; the first is the focused window.
         let mut windows = list
             .iter()
-            .filter_map(|(number, _, _)| {
+            .filter_map(|(number, ..)| {
                 let index = found.iter().position(|(found, _, _)| found == number)?;
                 let (number, app, window) = found.swap_remove(index);
                 Some(Window {
@@ -589,6 +644,15 @@ impl Backend for Mac {
     }
 
     fn app_at(&mut self, x: i32, y: i32) -> Option<String> {
+        // The window server says when the point is on our own window. Asking the Accessibility API
+        // there would run the web view's code on this thread (see `Element::ask`).
+        let list = window_list();
+        let point = CGPoint::new(x.into(), y.into());
+        if let Some((_, pid, app, _)) = list.iter().find(|(.., bounds)| bounds.contains(&point))
+            && *pid == std::process::id() as i32
+        {
+            return Some(app.clone());
+        }
         // SAFETY: a new system-wide element, released by Element; the hit element is ours too.
         let system = Element::owned(unsafe { AXUIElementCreateSystemWide() })?;
         let mut hit: AXUIElementRef = std::ptr::null_mut();
@@ -598,10 +662,9 @@ impl Backend for Mac {
             .then(|| Element::owned(hit))
             .flatten()?;
         let pid = hit.pid()?;
-        window_list()
-            .into_iter()
-            .find(|(_, owner, _)| *owner == pid)
-            .map(|(_, _, app)| app)
+        list.into_iter()
+            .find(|(_, owner, ..)| *owner == pid)
+            .map(|(_, _, app, _)| app)
     }
 }
 

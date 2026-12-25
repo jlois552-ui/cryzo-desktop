@@ -57,6 +57,8 @@ import { AccountNameInput } from "@/settings/providers/account-name"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
+import { DialogPlans } from "@/billing/plans-dialog"
+import { useOptionalCryzoBilling } from "@/billing/state"
 import "./models.css"
 
 export function useProviderConnectController() {
@@ -469,6 +471,7 @@ function ProviderConnection(props: {
   const location = () => (initialDirectory ? { directory: initialDirectory } : undefined)
   const providers = useProviders(directory)
   const integrations = useIntegrations(directory)
+  const billing = useOptionalCryzoBilling()
   const accountActions = useProviderAccountActions(directory)
   const integrationID = props.provider
   const isConsole = props.provider === CONSOLE_INTEGRATION
@@ -1586,6 +1589,11 @@ function ProviderConnection(props: {
         <For each={listProps.items}>
           {(model) => {
             const selected = () => state.selectedModel === modelKey(model)
+            const locked = () => {
+              const plan = billing?.current()?.plan
+
+              return model.providerID === "cryzo" && model.cost.some((tier) => tier.input > 0) && (!plan || plan === "free")
+            }
 
             return (
               <div data-component="connected-model-row-shell" class="connected-model-row-shell">
@@ -1597,7 +1605,14 @@ function ProviderConnection(props: {
                   data-selected={selected() ? "" : undefined}
                   aria-checked={selected()}
                   class="connected-model-row text-start focus-visible:outline-none"
-                  onClick={() => setState("selectedModel", modelKey(model))}
+                  onClick={() => {
+                    if (locked()) {
+                      void dialog.show(() => <DialogPlans reason="model" origin="first_connect" />)
+
+                      return
+                    }
+                    setState("selectedModel", modelKey(model))
+                  }}
                 >
                   <div data-slot="settings-row-copy">
                     <div data-slot="settings-row-title" class="flex items-center gap-1.5">
@@ -1605,14 +1620,18 @@ function ProviderConnection(props: {
                       <Show when={model.providerID === "cryzo" && !model.cost.some((tier) => tier.input > 0)}>
                         <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
                       </Show>
-                      <Show when={model.providerID === "cryzo" && model.cost.some((tier) => tier.input > 0)}>
-                        <Badge class="shrink-0">{language.t("model.tag.plan")}</Badge>
-                      </Show>
                     </div>
                   </div>
                   <div data-slot="settings-row-control" class="size-4">
-                    <Show when={selected()}>
-                      <Icon name="check" size="small" class="shrink-0 text-v2-icon-icon-base" />
+                    <Show
+                      when={locked()}
+                      fallback={
+                        <Show when={selected()}>
+                          <Icon name="check" size="small" class="shrink-0 text-v2-icon-icon-base" />
+                        </Show>
+                      }
+                    >
+                      <Icon name="lock" size="small" class="shrink-0 text-v2-text-text-faint" />
                     </Show>
                   </div>
                 </button>

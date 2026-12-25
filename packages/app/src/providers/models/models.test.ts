@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { freeTag, isFreeModel, latestModels, needsPlan, uniqueModels } from "./models"
+import { freeTag, isFreeModel, isModelLocked, latestModels, needsPlan, uniqueModels } from "./models"
 
 const model = (provider: string, id: string, release_date: string, family?: string) => ({
   id,
@@ -71,4 +71,18 @@ test("Cryzo tags plan models Plan and OpenRouter's free models Free, and leaves 
   expect(freeTag(openrouter)).toBe(true)
   expect(freeTag(plan)).toBe(false)
   expect(freeTag({ id: "x", provider: { id: "opencode" }, cost: { input: 0 } })).toBe(true)
+})
+
+test("Cryzo plan models are locked on free/signed-out plans and unlocked on paid plans", () => {
+  const plan = { id: "openai/gpt-6.3-astra", provider: { id: "cryzo" }, cost: { input: 2.5 } }
+  const free = { id: "deepseek/deepseek-v4.1-flash-1214", provider: { id: "cryzo" } }
+  const byok = { id: "gpt-6.3-astra", provider: { id: "openai" }, cost: { input: 2.5 } }
+
+  expect(isModelLocked(plan, "free")).toBe(true)
+  expect(isModelLocked(plan, null)).toBe(true)
+  expect(isModelLocked(plan, undefined)).toBe(true)
+  expect(isModelLocked(plan, "starter")).toBe(false)
+  expect(isModelLocked(plan, "pro")).toBe(false)
+  expect(isModelLocked(free, "free")).toBe(false)
+  expect(isModelLocked(byok, "free")).toBe(false)
 })

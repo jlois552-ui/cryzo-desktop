@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "cryzo-desktop-mcp"
 path = "src/main.rs"
 
+[[test]]
+name = "own_window"
+harness = false
+
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22.1"

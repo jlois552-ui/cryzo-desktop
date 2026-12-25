@@ -267,6 +267,7 @@ pub fn error_kind(message: &str) -> &'static str {
         ("cryzo free's 80 steps", "free_limit"),
         ("out of cryzo credits", "out_of_credits"),
         ("need a cryzo plan", "needs_plan"),
+        ("cryzo plan", "needs_plan"),
         ("too long", "too_long"),
         ("usage limit", "subscription_limit"),
         ("paused until next month", "model_paused"),
@@ -321,6 +322,12 @@ mod tests {
         assert_eq!(
             error_kind("You've used this month's 25 Cryzo Free messages."),
             "free_limit"
+        );
+        assert_eq!(
+            error_kind(
+                "Claude, GPT, Gemini and Kimi come with any Cryzo plan, from $20 a month. Pick a free model to keep going, or choose a plan in Settings → Plan & billing."
+            ),
+            "needs_plan"
         );
         assert_eq!(
             error_kind("provider returned HTTP 400 Bad Request"),

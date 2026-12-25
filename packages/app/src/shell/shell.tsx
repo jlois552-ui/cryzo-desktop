@@ -229,23 +229,11 @@ export default function Layout(props: ParentProps) {
 
   return (
     <div
-      class="relative flex-1 min-h-0 min-w-0 flex flex-col select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
-      classList={{
-        // On the desktop the content runs to the window's edges on the panels' own color, as in ChatGPT's
-        // desktop app, rather than floating as inset cards; the sidebar keeps its deeper color.
-        "bg-v2-background-bg-base": flat(),
-        "bg-v2-background-bg-deep": !flat(),
-      }}
+      class="relative flex-1 min-h-0 min-w-0 flex flex-col bg-v2-background-bg-deep select-none [&_input]:select-text [&_textarea]:select-text [&_[contenteditable]]:select-text"
       style={{
         // Mobile panels only need clearance for their outer border.
         "--shell-inline-inset": mobile() ? "1px" : flat() ? "0px" : "8px",
-        // A bottom mobile titlebar leaves main's top edge to the safe area. Native Windows chrome supplies the gap;
-        // retain outer-outline clearance.
-        "--shell-top-inset": bottomTitlebar()
-          ? "0px"
-          : platform.platform === "desktop" && platform.os === "windows"
-            ? "1px"
-            : "8px",
+        "--shell-top-inset": "0px",
         "--shell-bottom-inset": bottomTitlebar()
           ? "8px"
           : flat()
@@ -294,7 +282,7 @@ export default function Layout(props: ParentProps) {
               <div
                 ref={(element) => setState("tabsMount", element)}
                 data-slot="vertical-tabs-mount"
-                class="absolute inset-y-0 end-0 contain-strict will-change-[opacity] flex min-h-0 flex-col bg-v2-background-bg-deep pe-2.5 ps-4.5 pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
+                class="absolute inset-y-0 end-0 contain-strict will-change-[opacity] flex min-h-0 flex-col bg-v2-background-bg-deep pe-2.5 ps-3.5 pb-[var(--shell-bottom-inset,8px)] pt-1.5"
                 style={{
                   width: `${state.tabsWidth}px`,
                   "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
@@ -320,7 +308,13 @@ export default function Layout(props: ParentProps) {
         </Show>
         {/* Size containment collapses percentage-height descendants in WebKit. */}
         <main
-          class="flex-1 min-h-0 min-w-0 overflow-x-hidden flex flex-col items-start contain-content"
+          class="flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col items-start bg-v2-background-bg-base contain-content"
+          classList={{
+            "rounded-t-[10px] border-t border-x border-v2-border-border-muted me-1.5":
+              !mobile() && preferences.appearance.sidebarOpen(),
+            "rounded-t-[10px] border-t border-x border-v2-border-border-muted mx-1.5":
+              !mobile() && !preferences.appearance.sidebarOpen(),
+          }}
           style={{
             "padding-top": bottomTitlebar() ? "env(safe-area-inset-top, 0px)" : "0px",
             "padding-bottom":

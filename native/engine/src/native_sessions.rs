@@ -1325,6 +1325,66 @@ impl Engine {
         }
     }
 
+    /// One desktop-control step from outside a run: Claude on the user's other computer, paired in
+    /// Settings, looking or clicking without a second agent in between. The rules are a run's: the
+    /// Settings switch, blocked apps, the approval card in this chat, and a Stop, which only a new
+    /// message clears.
+    async fn desktop_direct(
+        &self,
+        session: &str,
+        command: &str,
+        args: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        ensure!(
+            cryzo_desktop_control::Settings::load()?.enabled,
+            "Computer use is off there. Its user can turn it on in Cryzo: Settings > Computer use"
+        );
+        let steps = args["steps"].as_array().into_iter().flatten();
+        for name in std::iter::once(command).chain(steps.filter_map(|step| step["tool"].as_str())) {
+            ensure!(
+                !name.starts_with("browser_")
+                    && cryzo_desktop_control::tools()
+                        .as_array()
+                        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name)),
+                "there's no screen tool called {name}"
+            );
+        }
+        let operation = Operation::Desktop {
+            command: command.to_owned(),
+            args,
+        };
+        let approval = if operation.needs_approval()
+            && !self.desktop_preapproved(session, &operation).await?
+        {
+            // Cancelling takes the card down, which dropping the question would not.
+            let waiting = cancel.child_token();
+            let late = waiting.clone();
+            let clock = tokio::spawn(async move {
+                tokio::time::sleep(DIRECT_APPROVAL).await;
+                late.cancel();
+            });
+            let answer = self
+                .ask_permission(session, &id("msg"), &id("call"), &operation, waiting.clone())
+                .await;
+            clock.abort();
+            ensure!(
+                !waiting.is_cancelled(),
+                "nobody there allowed it in time. Ask your user to choose Allow in Cryzo on that computer, then try again"
+            );
+            Some(answer.context("the person there said no")?)
+        } else {
+            None
+        };
+        let output = self
+            .desktop_tool(session, &operation, approval.as_deref())
+            .await?;
+        Ok(match output["parts"][1]["uri"].as_str() {
+            Some(image) => json!({"image":image}),
+            None => json!({"text":output}),
+        })
+    }
+
     /// The project's dev server and the browser pane. Starting the server consumes the approval
     /// bound to the exact command; reading its output and stopping it need none. Projects in Cryzo
     /// Cloud preview with the Preview button under the composer instead. The page tools work on the
@@ -2086,6 +2146,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
             axum::routing::delete(cancel_form),
         )
         .route("/api/session/{id}/form/{form}/reply", post(reply_form))
+        .route("/api/session/{id}/desktop", post(desktop))
         .route("/api/session/{id}/permission", get(permissions))
         .route("/api/permission/request", get(location_permissions))
         .route(
@@ -2654,6 +2715,43 @@ fn ensure_answer(answer: &Value) -> Result<()> {
         "answers must be text or lists of text"
     );
     Ok(())
+}
+/// How long a direct step waits for someone to answer its approval card.
+const DIRECT_APPROVAL: std::time::Duration = std::time::Duration::from_secs(100);
+
+/// `{tool, args}` runs one desktop-control tool and answers `{text}`, `{image}` or `{error}`. The
+/// answer is a body that ends when the step does: the relay gives up on a request with no answer
+/// after 45 seconds, and an approval can take longer. Leaving takes the approval card down.
+async fn desktop(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    Json(input): Json<Value>,
+) -> Result<axum::body::Body, ApiError> {
+    engine.store.desktop_head(&id).map_err(error)?;
+    let command = input["tool"]
+        .as_str()
+        .ok_or_else(|| error("missing tool"))?
+        .to_owned();
+    let args = if input["args"].is_object() {
+        input["args"].clone()
+    } else {
+        json!({})
+    };
+    let cancel = CancellationToken::new();
+    let left = cancel.clone().drop_guard();
+    let step =
+        tokio::spawn(async move { engine.desktop_direct(&id, &command, args, cancel).await });
+    Ok(axum::body::Body::from_stream(futures_util::stream::once(
+        async move {
+            let _left = left;
+            let answer = step
+                .await
+                .map_err(anyhow::Error::from)
+                .flatten()
+                .unwrap_or_else(|error| json!({"error":format!("{error:#}")}));
+            Ok::<_, std::convert::Infallible>(answer.to_string())
+        },
+    )))
 }
 async fn permissions(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> ApiResult {
     engine.store.desktop_head(&id).map_err(error)?;
