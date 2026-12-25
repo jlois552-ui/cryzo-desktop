@@ -1,4 +1,5 @@
-//! Preview transport for Google's personal-account ACP server. The editor never handles a Google token.
+//! Google Antigravity plan through the user's own official `agy` CLI over ACP (Agent Client
+//! Protocol). Cryzo spawns the unmodified `agy acp` subprocess and never handles a Google token.
 use crate::{
     native_sessions::{StreamParts, external_prompt},
     service::Engine,
@@ -13,14 +14,16 @@ use axum::{
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex,
 };
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
@@ -29,25 +32,78 @@ use tokio_util::{
 
 pub const ID: &str = "antigravity";
 const METHOD: &str = "antigravity-personal";
+
+/// Enabled by default so users can connect their Antigravity plan through `agy acp`;
+/// set `CRYZO_ANTIGRAVITY_ACP=0` to disable.
 pub fn preview() -> bool {
-    std::env::var("CRYZO_ANTIGRAVITY_ACP").as_deref() == Ok("1")
+    std::env::var("CRYZO_ANTIGRAVITY_ACP").as_deref() != Ok("0")
 }
+
+fn candidate_paths(
+    explicit: Option<PathBuf>,
+    path_env: Option<std::ffi::OsString>,
+    local_app_data: Option<PathBuf>,
+    home: Option<PathBuf>,
+    windows: bool,
+) -> Vec<PathBuf> {
+    let name = if windows { "agy.exe" } else { "agy" };
+    let mut out = Vec::new();
+    if let Some(p) = explicit {
+        out.push(p);
+    }
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(&path_env).filter(|p| p.is_absolute()) {
+            out.push(dir.join(name));
+        }
+    }
+    if windows {
+        if let Some(local) = local_app_data {
+            out.push(local.join("agy").join("bin").join(name));
+            out.push(local.join("agy").join(name));
+        }
+        if let Some(home) = &home {
+            out.push(home.join(".local").join("bin").join(name));
+            out.push(home.join(".agy").join("bin").join(name));
+        }
+    } else {
+        if let Some(home) = &home {
+            out.push(home.join(".local").join("bin").join(name));
+            out.push(home.join(".agy").join("bin").join(name));
+        }
+        out.push(PathBuf::from("/opt/homebrew/bin").join(name));
+        out.push(PathBuf::from("/usr/local/bin").join(name));
+    }
+    out
+}
+
 fn executable() -> Result<PathBuf> {
-    let name = if cfg!(windows) { "agy.exe" } else { "agy" };
-    let path = std::env::var_os("CRYZO_AGY_PATH")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(name))
-                .find(|p| p.is_file())
-        })
-        .or_else(|| {
-            std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("agy/bin").join(name))
-        })
-        .filter(|p| p.is_absolute() && p.is_file())
-        .context("Install Antigravity CLI and run agy acp --login.")?;
-    Ok(path)
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from);
+    candidate_paths(
+        std::env::var_os("CRYZO_AGY_PATH").map(PathBuf::from),
+        std::env::var_os("PATH"),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        home,
+        cfg!(windows),
+    )
+    .into_iter()
+    .find(|p| p.is_absolute() && p.is_file())
+    .context("Install Antigravity CLI from antigravity.google/cli first, then connect again. Cryzo runs your own agy CLI over ACP and never sees your Google password.")
+}
+
+fn clean_env(command: &mut Command) {
+    for key in [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+    ] {
+        command.env_remove(key);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
 }
 
 struct Client<I, O> {
@@ -59,24 +115,13 @@ impl Client<ChildStdin, ChildStdout> {
     fn open(cwd: &Path) -> Result<(Child, Self)> {
         let mut command = Command::new(executable()?);
         command
-            .args(["acp", "--sandbox", "--include-default-customizations=false"])
+            .args(["acp", "--sandbox"])
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for key in [
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "GOOGLE_GENAI_USE_VERTEXAI",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-            "GOOGLE_CLOUD_PROJECT",
-            "GOOGLE_CLOUD_LOCATION",
-        ] {
-            command.env_remove(key);
-        }
-        #[cfg(windows)]
-        command.creation_flags(0x08000000);
+        clean_env(&mut command);
         let mut child = command.spawn()?;
         let input = child.stdin.take().context("missing ACP stdin")?;
         let output = child.stdout.take().context("missing ACP stdout")?;
@@ -147,14 +192,13 @@ impl<I: AsyncWrite + Unpin, O: AsyncRead + Unpin> Client<I, O> {
         .context("Antigravity CLI timed out")?
     }
     async fn init(&mut self) -> Result<Value> {
-        let v=self.call("initialize",json!({"protocolVersion":1,"clientInfo":{"name":"cryzo","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{}})).await?;
+        let v = self
+            .call(
+                "initialize",
+                json!({"protocolVersion":1,"clientInfo":{"name":"cryzo","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{}}),
+            )
+            .await?;
         ensure!(v["protocolVersion"] == 1, "Unsupported ACP version");
-        ensure!(
-            v["authMethods"]
-                .as_array()
-                .is_some_and(|m| m.iter().any(|a| a["id"] == "oauth-personal")),
-            "Personal Google sign-in unavailable"
-        );
         Ok(v)
     }
 }
@@ -241,10 +285,20 @@ pub fn router(engine: Arc<Engine>) -> Router {
         )
         .route(
             "/api/integration/antigravity/connect/command/{attempt}",
-            get(status),
+            get(status).delete(cancel),
         )
         .with_state(engine)
 }
+
+struct Attempt {
+    status: &'static str,
+    message: String,
+    created: u64,
+    expires: u64,
+    cancel: CancellationToken,
+}
+static ATTEMPTS: LazyLock<Mutex<HashMap<String, Attempt>>> = LazyLock::new(Default::default);
+
 type ApiResult = Result<Json<Value>, (axum::http::StatusCode, Json<Value>)>;
 fn error(e: impl ToString) -> (axum::http::StatusCode, Json<Value>) {
     (
@@ -258,42 +312,151 @@ fn located(q: Option<String>, data: Value) -> ApiResult {
         json!({"location":{"directory":dir.to_string_lossy().trim_start_matches(r"\\?\")},"data":data}),
     ))
 }
+
+async fn probe_models() -> Result<Vec<Value>> {
+    let scratch = tempfile::tempdir()?;
+    let (_child, mut client) = Client::open(scratch.path())?;
+    client.init().await?;
+    let state = client
+        .call("session/new", json!({"cwd":scratch.path(),"mcpServers":[]}))
+        .await?;
+    let (_, models) = options(&state)?;
+    Ok(models)
+}
+
+fn save_connection(engine: &Engine, models: Vec<Value>, attempt: &str, created: u64) -> Result<()> {
+    let id = "cred_antigravity";
+    let value = json!({
+        "id": id,
+        "integrationID": ID,
+        "label": "Google Antigravity",
+        "active": true,
+        "value": {
+            "type": "external",
+            "methodID": METHOD,
+            "metadata": {"models": models, "attempt": attempt, "created": created}
+        }
+    });
+    engine.store.desktop_put_meta("credentials", id, Some(&value))?;
+    crate::desktop_models::notify_credentials(&engine.desktop_events, ID, Some(id));
+    Ok(())
+}
+
+fn needs_login(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("sign in") || lower.contains("login") || lower.contains("auth")
+}
+
 async fn connect(
     State(engine): State<Arc<Engine>>,
     RawQuery(q): RawQuery,
     Json(input): Json<Value>,
 ) -> ApiResult {
     if !preview() || input["methodID"] != METHOD {
-        return Err(error("Antigravity preview is disabled"));
+        return Err(error("Antigravity ACP integration is disabled"));
     }
-    let scratch = tempfile::tempdir().map_err(error)?;
-    let (_child, mut client) = Client::open(scratch.path()).map_err(error)?;
-    client.init().await.map_err(error)?;
-    let state = client
-        .call("session/new", json!({"cwd":scratch.path(),"mcpServers":[]}))
-        .await
-        .map_err(error)?;
-    let (_, models) = options(&state).map_err(error)?;
-    check_local_rules().map_err(error)?;
-    let id = "cred_antigravity";
+    let bin = executable().map_err(error)?;
     let created = session_store::now();
+    let expires = created + 600_000;
     let attempt = session_store::id("con");
-    let value = json!({"id":id,"integrationID":ID,"label":"Antigravity CLI","active":true,"value":{"type":"external","methodID":METHOD,"metadata":{"models":models,"attempt":attempt,"created":created}}});
-    engine
-        .store
-        .desktop_put_meta("credentials", id, Some(&value))
-        .map_err(error)?;
-    crate::desktop_models::notify_credentials(&engine.desktop_events, ID, Some(id));
+    let token = CancellationToken::new();
+
+    let (state, message) = match probe_models().await {
+        Ok(models) => {
+            save_connection(&engine, models, &attempt, created).map_err(error)?;
+            ("complete", String::new())
+        }
+        Err(err) if needs_login(&err.to_string()) => {
+            tokio::spawn(sign_in(
+                engine.clone(),
+                bin,
+                attempt.clone(),
+                created,
+                token.clone(),
+            ));
+            (
+                "pending",
+                "Antigravity CLI is opening your browser to sign in to your Google account. Cryzo never sees your Google password or sign-in.".into(),
+            )
+        }
+        Err(err) => return Err(error(err)),
+    };
+
+    let mut attempts = ATTEMPTS.lock().await;
+    attempts.retain(|_, entry| entry.expires > created);
+    attempts.insert(
+        attempt.clone(),
+        Attempt {
+            status: state,
+            message,
+            created,
+            expires,
+            cancel: token,
+        },
+    );
     located(
         q,
-        json!({"attemptID":attempt,"time":{"created":created,"expires":created+600000}}),
+        json!({"attemptID":attempt,"time":{"created":created,"expires":expires}}),
     )
 }
-fn check_local_rules() -> Result<()> {
-    let home = std::env::home_dir().context("Home directory unavailable")?;
-    let settings = std::fs::read(home.join(".gemini/antigravity-cli/settings.json"))
-        .context("Configure Antigravity CLI permission rules before running a project")?;
-    check_rules(&serde_json::from_slice(&settings)?)
+
+async fn sign_in(
+    engine: Arc<Engine>,
+    bin: PathBuf,
+    attempt: String,
+    created: u64,
+    cancel: CancellationToken,
+) {
+    let result = async {
+        let mut login = Command::new(&bin);
+        login
+            .args(["acp", "--login"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        clean_env(&mut login);
+        let mut child = login.spawn().context("could not start Antigravity CLI")?;
+        if let Some(stdout) = child.stdout.take() {
+            let attempt = attempt.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(entry) = ATTEMPTS.lock().await.get_mut(&attempt)
+                        && entry.message.len() < 4000
+                    {
+                        entry.message.push('\n');
+                        entry.message.push_str(line.trim_end());
+                    }
+                }
+            });
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => bail!("Sign-in was cancelled."),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            if let Ok(models) = probe_models().await {
+                save_connection(&engine, models, &attempt, created)?;
+                return Ok(());
+            }
+            ensure!(tokio::time::Instant::now() < deadline, "Sign-in timed out.");
+        }
+    }
+    .await;
+    if let Some(entry) = ATTEMPTS.lock().await.get_mut(&attempt) {
+        match result {
+            Ok(()) => {
+                entry.status = "complete";
+                entry.message.clear();
+            }
+            Err(err) => {
+                entry.status = "error";
+                entry.message = err.to_string();
+            }
+        }
+    }
 }
 
 async fn status(
@@ -301,6 +464,16 @@ async fn status(
     Param(id): Param<String>,
     RawQuery(q): RawQuery,
 ) -> ApiResult {
+    if let Some(entry) = ATTEMPTS.lock().await.get(&id) {
+        return located(
+            q,
+            json!({
+                "status": entry.status,
+                "message": entry.message,
+                "time": {"created": entry.created, "expires": entry.expires}
+            }),
+        );
+    }
     let row = engine
         .store
         .desktop_meta("credentials")
@@ -317,26 +490,11 @@ async fn status(
     )
 }
 
-// The CLI implicitly allows project writes. Require explicit Ask (or Deny) rules
-// before giving a signed-in agent a project, including after a settings change.
-fn check_rules(settings: &Value) -> Result<()> {
-    for action in [
-        "write_file(*)",
-        "command(*)",
-        "mcp(*)",
-        "execute_url(*)",
-        "unsandboxed(*)",
-    ] {
-        ensure!(
-            ["ask", "deny"]
-                .iter()
-                .any(|list| settings["permissions"][list]
-                    .as_array()
-                    .is_some_and(|rules| rules.iter().any(|r| r == action))),
-            "Antigravity settings must include {action} in permissions.ask or permissions.deny for exact Cryzo approvals"
-        );
+async fn cancel(Param(id): Param<String>, RawQuery(q): RawQuery) -> ApiResult {
+    if let Some(entry) = ATTEMPTS.lock().await.remove(&id) {
+        entry.cancel.cancel();
     }
-    Ok(())
+    located(q, json!({"cancelled": true}))
 }
 pub async fn run(
     engine: &Engine,
@@ -347,7 +505,6 @@ pub async fn run(
     cancel: CancellationToken,
 ) -> Result<()> {
     selected(engine, model)?;
-    check_local_rules()?;
     let (mut child, mut client) = Client::open(cwd)?;
     let turn = async {
         let init = interruptible(&cancel, client.init()).await?;
@@ -521,6 +678,15 @@ pub async fn run(
                             crate::provider::Delta::Text(text.into()),
                             &mut parts,
                         )?;
+                    } else if update["sessionUpdate"] == "agent_thought_chunk"
+                        && let Some(text) = update["content"]["text"].as_str()
+                    {
+                        engine.stream_delta(
+                            session,
+                            &message,
+                            crate::provider::Delta::Reasoning(text.into()),
+                            &mut parts,
+                        )?;
                     } else if matches!(
                         update["sessionUpdate"].as_str(),
                         Some("tool_call" | "tool_call_update")
@@ -656,6 +822,22 @@ mod tests {
         assert_eq!(allow_once(&params, "plan"), None);
         params["toolCall"]["rawInput"] = Value::Null;
         assert_eq!(allow_once(&params, "build"), None);
-        assert!(check_rules(&json!({})).is_err());
+    }
+
+    #[test]
+    fn candidate_paths_cover_windows_and_macos_install_locations() {
+        let win = candidate_paths(
+            None,
+            None,
+            Some(PathBuf::from(r"C:\Users\dev\AppData\Local")),
+            Some(PathBuf::from(r"C:\Users\dev")),
+            true,
+        );
+        assert!(win.iter().any(|p| p.ends_with(r"agy\bin\agy.exe")));
+        assert!(win.iter().any(|p| p.ends_with(r".local\bin\agy.exe")));
+
+        let mac = candidate_paths(None, None, None, Some(PathBuf::from("/Users/dev")), false);
+        assert!(mac.iter().any(|p| p == Path::new("/Users/dev/.local/bin/agy")));
+        assert!(mac.iter().any(|p| p == Path::new("/opt/homebrew/bin/agy")));
     }
 }

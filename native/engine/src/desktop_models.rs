@@ -245,7 +245,7 @@ const UNOFFERED: &[&str] = &["opencode", "opencode-go", "github-copilot"];
 fn provider_values(engine: &Engine) -> Vec<Value> {
     let mut values: Vec<_> = engine.catalog().providers.iter().filter(|provider|!UNOFFERED.contains(&provider.id.as_str())&&available(&engine.catalog()).any(|(p,_)|p.id==provider.id)).map(|p|json!({"id":p.id,"integrationID":p.id,"name":p.name,"activation":"auto","package":"@ai-sdk/openai-compatible"})).collect();
     if crate::antigravity::preview() {
-        values.push(json!({"id":"antigravity","integrationID":"antigravity","name":"Google Antigravity (ACP preview)","activation":"auto","package":"agy"}));
+        values.push(json!({"id":"antigravity","integrationID":"antigravity","name":"Google Antigravity","activation":"auto","package":"agy"}));
     }
     values
 }
@@ -287,7 +287,7 @@ fn integration_values(engine: &Engine) -> Result<Vec<Value>> {
         Some("cryzo")=>json!([{"id":"google","type":"oauth","label":"Sign in with Google"}]),
         Some("openai")=>json!([{"type":"key","label":"API key"},{"id":crate::chatgpt::METHOD,"type":"oauth","label":"Sign in with ChatGPT"}]),
         // Runs the user's own Claude Code, signed in to their Claude account; Cryzo never sees that sign-in.
-        Some("antigravity")=>json!([{"id":"antigravity-personal","type":"command","label":"Connect signed-in Antigravity CLI","command":["agy","acp","--login"]}]),
+        Some("antigravity")=>json!([{"id":"antigravity-personal","type":"command","label":"Use your Antigravity plan (runs Antigravity CLI)","command":["agy","acp","--login"]}]),
         Some("anthropic")=>json!([{"type":"key","label":"API key"},{"id":crate::claude_code::METHOD,"type":"command","label":"Use your Claude plan (runs Claude Code)","command":["claude","auth","login"]}]),
         _=>json!([{"type":"key","label":"API key"}]),
     };
